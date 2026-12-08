@@ -1,0 +1,41 @@
+[workspace]
+name = "raycluster"
+version = "0.1.0"
+description = "3D photogrammetric raycasting, DBSCAN clustering, and 2D-vs-3D evaluation for ODM & RayLabel datasets"
+authors = ["Brezemil"]
+channels = ["conda-forge"]
+platforms = ["win-64", "linux-64"]
+
+[dependencies]
+python = "3.12.*"
+# Photogrammetry / geospatial / geometry / numerics
+open3d = ">=0.19"
+gdal = ">=3.10"
+libgdal-core = "*"
+pyproj = ">=3.6"
+shapely = ">=2.0"
+matplotlib-base = ">=3.9"
+numpy = ">=2.0"
+pillow = ">=10"
+scikit-learn = ">=1.5"
+scipy = ">=1.13"
+# Config / CLI / tooling
+python-dotenv = ">=1.0"
+pyyaml = ">=6.0"
+typer = ">=0.12"
+rich = ">=13.7"
+pytest = ">=8"
+ruff = ">=0.6"
+pyright = ">=1.1.390"
+
+[pypi-dependencies]
+raycluster = { path = ".", editable = true }
+
+[tasks]
+evaluate = "raycluster evaluate"
+compare = "raycluster compare"
+lint = "ruff check --fix . && ruff format ."
+lint-check = "ruff check . && ruff format --check ."
+typecheck = "pyright"
+test = "pytest -q"
+check = { depends-on = ["lint-check", "typecheck", "test"] }

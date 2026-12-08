@@ -1,0 +1,32 @@
+# Copy to config.yaml to customize default survey paths and DBSCAN sweep settings.
+# config.yaml is gitignored so local filesystem paths remain private.
+
+odm_dir: null
+dataset_dir: null
+preds_dir: null
+output_dir: "results"
+
+# Optional split-specific overrides (resolved relative to preds_dir if omitted)
+pred_train: null
+pred_val: null
+pred_test: null
+
+# Optional external ground-truth GeoJSON (overrides auto-extracted train/val/test 3D GT)
+gt_geojson: null
+
+# Raycasting and format behavior
+gt_format: "auto"           # auto | coco | yolo | labelme
+pred_format: "auto"         # auto | coco | yolo | labelme | csv
+raycast_mode: "robust"      # robust | center
+match_mode: "distance"      # distance | iou
+
+# Clustering & evaluation parameters
+min_samples: [1, 2, 3]
+eps_grid: [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0]
+conf_grid: [0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90]
+match_threshold: 2.5        # meters (distance mode) or IoU threshold (iou mode)
+match_threshold_grid: [1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0]
+std_conf: 0.25
+max_snippets: null          # null renders all TP/FP/FN clusters
+snippet_margin_m: 8.0
+heatmap_pixel_size_m: 0.5

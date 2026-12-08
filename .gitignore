@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.pyright/
+
+# Environment & secrets
+.pixi/
+.env
+config.yaml
+
+# Local datasets, meshes, and run outputs
+data/
+inputs/
+results/
+outputs/
+*.tif
+*.tiff
+*.JPG
+*.jpg
+*.jpeg
+*.PNG
+*.png
+*.ply
+*.obj
+*.mtl

@@ -1,0 +1,49 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "raycluster"
+version = "0.1.0"
+description = "3D photogrammetric raycasting, DBSCAN spatial clustering, and 2D-vs-3D evaluation for ODM and RayLabel datasets"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+
+[project.scripts]
+raycluster = "raycluster.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["raycluster"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = [".pixi", "outputs", "results"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "N", "SIM", "RUF"]
+ignore = ["E501"]
+
+[tool.ruff.lint.pep8-naming]
+extend-ignore-names = ["K", "R", "K_*", "R_*", "P", "N", "M", "T", "X", "Y", "Z"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.pyright]
+include = ["raycluster", "tests"]
+exclude = ["**/__pycache__", ".pixi"]
+typeCheckingMode = "strict"
+reportMissingTypeStubs = false
+pythonVersion = "3.12"
+venvPath = ".pixi/envs"
+venv = "default"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+    "slow: long-running",
+]
