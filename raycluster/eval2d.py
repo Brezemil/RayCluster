@@ -8,6 +8,7 @@ import numpy as np
 
 from raycluster._typed.shapes import polygon_iou
 from raycluster.io import Detection2D
+from raycluster.metrics import compute_prf
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +85,25 @@ def _detection_iou(gt: Detection2D, pred: Detection2D) -> float:
     return polygon_iou(gt.ring_tile_px, pred.ring_tile_px)
 
 
+def _best_gt_match_index(
+    pred: Detection2D,
+    gts: list[Detection2D],
+    used: list[bool],
+    min_iou: float,
+) -> int:
+    """Return index of highest-IoU unmatched GT object >= ``min_iou``, or ``-1``."""
+    best_idx = -1
+    best_iou = min_iou
+    for idx, gt in enumerate(gts):
+        if used[idx]:
+            continue
+        iou = _detection_iou(gt, pred)
+        if iou >= best_iou:
+            best_iou = iou
+            best_idx = idx
+    return best_idx
+
+
 def _match_2d_counts(
     gt_dets: list[Detection2D],
     pred_dets: list[Detection2D],
@@ -105,7 +125,7 @@ def _match_2d_counts(
         pred_groups.setdefault((p.tile_stem, p.class_name), []).append(p)
 
     per_cls_counts: dict[str, list[int]] = {c: [0, 0, 0, 0, 0] for c in all_classes}
-    keys = set(gt_groups.keys()) | set(pred_groups.keys())
+    keys = sorted(set(gt_groups.keys()) | set(pred_groups.keys()))
 
     for key in keys:
         cls_name = key[1]
@@ -116,15 +136,7 @@ def _match_2d_counts(
         counts[4] += len(preds)
         used = [False] * len(gts)
         for pr in preds:
-            best_idx = -1
-            best_iou = iou_threshold
-            for i, gt in enumerate(gts):
-                if used[i]:
-                    continue
-                iou = _detection_iou(gt, pr)
-                if iou >= best_iou:
-                    best_iou = iou
-                    best_idx = i
+            best_idx = _best_gt_match_index(pr, gts, used, iou_threshold)
             if best_idx >= 0:
                 used[best_idx] = True
                 counts[0] += 1  # TP
@@ -137,13 +149,6 @@ def _match_2d_counts(
     total_fn = sum(v[2] for v in per_cls_counts.values())
     frozen = {c: (v[0], v[1], v[2], v[3], v[4]) for c, v in sorted(per_cls_counts.items())}
     return total_tp, total_fp, total_fn, frozen
-
-
-def _prf(tp: int, fp: int, fn: int) -> tuple[float, float, float]:
-    prec = float(tp / (tp + fp)) if (tp + fp) > 0 else (1.0 if fn == 0 else 0.0)
-    rec = float(tp / (tp + fn)) if (tp + fn) > 0 else (1.0 if fp == 0 else 0.0)
-    f1 = float(2.0 * prec * rec / (prec + rec)) if (prec + rec) > 0.0 else 0.0
-    return prec, rec, f1
 
 
 def _compute_class_ap(
@@ -173,15 +178,7 @@ def _compute_class_ap(
             fp_flags[idx] = 1.0
             continue
         used = used_by_tile[pr.tile_stem]
-        best_i = -1
-        best_iou = iou_threshold
-        for i, gt in enumerate(gts):
-            if used[i]:
-                continue
-            iou = _detection_iou(gt, pr)
-            if iou >= best_iou:
-                best_iou = iou
-                best_i = i
+        best_i = _best_gt_match_index(pr, gts, used, iou_threshold)
         if best_i >= 0:
             used[best_i] = True
             tp_flags[idx] = 1.0
@@ -218,7 +215,7 @@ def evaluate_2d_split(
         tp, fp, fn, _ = _match_2d_counts(
             gt_dets, pred_dets, conf_threshold=conf, iou_threshold=iou_threshold
         )
-        p, r, f1 = _prf(tp, fp, fn)
+        p, r, f1 = compute_prf(tp, fp, fn)
         sweep.append(
             Eval2DPoint(
                 conf_threshold=float(conf),
@@ -240,7 +237,7 @@ def evaluate_2d_split(
         tp_s, fp_s, fn_s, cls_counts = _match_2d_counts(
             gt_dets, pred_dets, conf_threshold=c_star, iou_threshold=iou_threshold
         )
-        ps, rs, f1s = _prf(tp_s, fp_s, fn_s)
+        ps, rs, f1s = compute_prf(tp_s, fp_s, fn_s)
         best_pt = Eval2DPoint(c_star, tp_s, fp_s, fn_s, ps, rs, f1s)
     else:
         best_pt = max(
@@ -259,7 +256,7 @@ def evaluate_2d_split(
     tp_std, fp_std, fn_std, _ = _match_2d_counts(
         gt_dets, pred_dets, conf_threshold=std_conf, iou_threshold=iou_threshold
     )
-    p_std, r_std, f1_std = _prf(tp_std, fp_std, fn_std)
+    p_std, r_std, f1_std = compute_prf(tp_std, fp_std, fn_std)
     std_pt = Eval2DPoint(std_conf, tp_std, fp_std, fn_std, p_std, r_std, f1_std)
 
     # Per-class AP calculations (over all unthresholded predictions, as standard in COCO/YOLO)
@@ -282,7 +279,7 @@ def evaluate_2d_split(
         ap75 = _compute_class_ap(g_list, p_list, 0.75)
         ap_coco = float(np.mean([_compute_class_ap(g_list, p_list, thr) for thr in coco_ious]))
         ctp, cfp, cfn, cgt, cpred = cls_counts.get(cls_name, (0, 0, len(g_list), len(g_list), 0))
-        cp, cr, cf1 = _prf(ctp, cfp, cfn)
+        cp, cr, cf1 = compute_prf(ctp, cfp, cfn)
         per_class[cls_name] = PerClass2DMetrics(
             class_name=cls_name,
             gt_count=cgt,

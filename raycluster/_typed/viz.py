@@ -245,6 +245,7 @@ def plot_2d_vs_3d_comparison(
     ax_info.axis("off")
     err_str = f"{res_opt.mean_error_m:.2f} m" if math.isfinite(res_opt.mean_error_m) else "N/A"
     med_str = f"{res_opt.median_error_m:.2f} m" if math.isfinite(res_opt.median_error_m) else "N/A"
+    rmse_str = f"{res_opt.rmse_error_m:.2f} m" if math.isfinite(res_opt.rmse_error_m) else "N/A"
     summary_lines = [
         "Test Summary Metrics",
         "---------------------------------",
@@ -262,6 +263,7 @@ def plot_2d_vs_3d_comparison(
         f"TP / FP / FN : {res_opt.tp} / {res_opt.fp} / {res_opt.fn}",
         f"3D Mean Err  : {err_str}",
         f"3D Med Err   : {med_str}",
+        f"3D RMSE Err  : {rmse_str}",
         f"3D Mean IoU  : {res_opt.mean_iou_3d:.3f}",
     ]
     ax_info.text(

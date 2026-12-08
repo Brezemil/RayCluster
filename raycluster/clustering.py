@@ -5,20 +5,18 @@ from __future__ import annotations
 import csv
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from raycluster._typed.cluster_ops import (
-    pairwise_distances_2d,
-    run_dbscan_2d,
-    sorted_knn_distances,
-)
+from raycluster._typed.cluster_ops import run_dbscan_2d, sorted_knn_distances
 from raycluster._typed.odm import ProjectFrame
 from raycluster._typed.shapes import polygon_iou, union_footprints
 from raycluster.config import MatchMode
+from raycluster.geometry import pairwise_distances_2d
+from raycluster.metrics import compute_error_stats, compute_prf
 from raycluster.raycaster import GTCluster3D, RaycastedDetection
 from raycluster.types import Float64Array, Points2D, as_points2d
 
@@ -73,6 +71,7 @@ class Split3DEvalResult:
     f1: float
     mean_error_m: float
     median_error_m: float
+    rmse_error_m: float
     mean_iou_3d: float
     matches: tuple[MatchRecord3D, ...]
     fp_clusters: tuple[PredictedCluster3D, ...]
@@ -113,13 +112,6 @@ class TrainValGridSearchResult:
     knn_elbow_eps_m: float
     match_threshold_sensitivity: dict[tuple[float, float], dict[str, float]]
     f1_conf_curves_by_min_samples: dict[int, list[dict[str, float]]]
-
-
-def _prf(tp: int, fp: int, fn: int) -> tuple[float, float, float]:
-    prec = float(tp / (tp + fp)) if (tp + fp) > 0 else (1.0 if fn == 0 else 0.0)
-    rec = float(tp / (tp + fn)) if (tp + fn) > 0 else (1.0 if fp == 0 else 0.0)
-    f1 = float(2.0 * prec * rec / (prec + rec)) if (prec + rec) > 0.0 else 0.0
-    return prec, rec, f1
 
 
 def cluster_raycasts(
@@ -184,25 +176,10 @@ def cluster_raycasts(
     raw_clusters.sort(
         key=lambda c: (-c.mean_conf, -c.n_detections, c.centroid_utm[0], c.centroid_utm[1])
     )
-    numbered: list[PredictedCluster3D] = []
-    for idx, c in enumerate(raw_clusters, start=1):
-        numbered.append(
-            PredictedCluster3D(
-                cluster_id=f"{split}_{c.class_name}_c{idx:04d}",
-                split=c.split,
-                class_name=c.class_name,
-                centroid_utm=c.centroid_utm,
-                mean_conf=c.mean_conf,
-                max_conf=c.max_conf,
-                n_detections=c.n_detections,
-                unique_views=c.unique_views,
-                unique_tiles=c.unique_tiles,
-                radius_m=c.radius_m,
-                footprint_utm=c.footprint_utm,
-                members=c.members,
-            )
-        )
-    return numbered
+    return [
+        replace(c, cluster_id=f"{split}_{c.class_name}_c{idx:04d}")
+        for idx, c in enumerate(raw_clusters, start=1)
+    ]
 
 
 def match_clusters_per_class(
@@ -245,17 +222,11 @@ def match_clusters_per_class(
 
         candidates: list[tuple[float, float, int, int]] = []
         if match_mode == "distance":
-            for gi, gt in enumerate(gts):
+            for gi, _gt in enumerate(gts):
                 for pi, pr in enumerate(preds):
                     d = float(dist_mat[gi, pi])
                     if d <= match_threshold:
-                        iou = (
-                            polygon_iou(gt.footprint_utm, pr.footprint_utm)
-                            if gt.footprint_utm is not None
-                            else 0.0
-                        )
                         candidates.append((d, -pr.mean_conf, gi, pi))
-                        _ = iou  # computed lazily again only on accepted matches if needed
             candidates.sort(key=lambda t: (t[0], t[1], t[2], t[3]))
         else:
             for gi, gt in enumerate(gts):
@@ -315,12 +286,11 @@ def evaluate_clusters(
     tp = len(matches)
     fp = len(fps)
     fn = len(fns)
-    prec, rec, f1 = _prf(tp, fp, fn)
+    prec, rec, f1 = compute_prf(tp, fp, fn)
 
     errs = [m.distance_m for m in matches]
     ious = [m.iou_3d for m in matches]
-    mean_err = float(np.mean(errs)) if errs else math.nan
-    med_err = float(np.median(errs)) if errs else math.nan
+    mean_err, med_err, rmse_err = compute_error_stats(errs)
     mean_iou = float(np.mean(ious)) if ious else 0.0
 
     # Per-class breakdown
@@ -333,8 +303,8 @@ def evaluate_clusters(
         c_fp = sum(1 for p in fps if p.class_name == cls_name)
         c_fn = sum(1 for g in fns if g.class_name == cls_name)
         c_tp = len(c_matches)
-        cp, cr, cf1 = _prf(c_tp, c_fp, c_fn)
-        c_errs = [m.distance_m for m in c_matches]
+        cp, cr, cf1 = compute_prf(c_tp, c_fp, c_fn)
+        c_mean, _, c_rmse = compute_error_stats([m.distance_m for m in c_matches])
         per_class[cls_name] = {
             "gt_count": sum(1 for g in gt_clusters if g.class_name == cls_name),
             "pred_clusters": sum(1 for p in pred_clusters if p.class_name == cls_name),
@@ -344,7 +314,8 @@ def evaluate_clusters(
             "precision": cp,
             "recall": cr,
             "f1": cf1,
-            "mean_error_m": float(np.mean(c_errs)) if c_errs else math.nan,
+            "mean_error_m": c_mean,
+            "rmse_error_m": c_rmse,
         }
 
     return Split3DEvalResult(
@@ -366,6 +337,7 @@ def evaluate_clusters(
         f1=f1,
         mean_error_m=mean_err,
         median_error_m=med_err,
+        rmse_error_m=rmse_err,
         mean_iou_3d=mean_iou,
         matches=tuple(matches),
         fp_clusters=tuple(fps),
@@ -417,8 +389,8 @@ def evaluate_combined_splits(
         n_clusters_tot += res.n_clusters
         all_errs.extend(m.distance_m for m in res.matches)
 
-    prec, rec, f1 = _prf(tp_tot, fp_tot, fn_tot)
-    mean_err = float(np.mean(all_errs)) if all_errs else math.nan
+    prec, rec, f1 = compute_prf(tp_tot, fp_tot, fn_tot)
+    mean_err, _, _ = compute_error_stats(all_errs)
     return GridCellResult(
         min_samples=min_samples,
         eps_m=eps_m,
@@ -524,10 +496,9 @@ def grid_search_train_val(
         if r.detection.confidence >= overall_best.conf_threshold
     ]
     if cal_xy_list:
-        k_val = max(2, overall_best.min_samples)
         knn_dists, elbow_idx, elbow_eps = sorted_knn_distances(
             as_points2d(np.array(cal_xy_list, dtype=np.float64)),
-            k=k_val,
+            min_samples=overall_best.min_samples,
         )
     else:
         knn_dists, elbow_idx, elbow_eps = np.zeros(0, dtype=np.float64), 0, overall_best.eps_m

@@ -77,6 +77,13 @@ def test_full_pipeline_cli_and_outputs(tmp_path: Path) -> None:
     # Verify metrics & coordinate CSV contents
     metrics = json.loads((out_dir_a / "metrics.json").read_text(encoding="utf-8"))
     assert metrics["epsg"] == 32632
+    assert isinstance(metrics["raycluster_version"], str) and metrics["raycluster_version"]
+    assert isinstance(metrics["timestamp_utc"], str) and "T" in metrics["timestamp_utc"]
+    assert metrics["raycast_telemetry"]["test"]["pred_skipped"] >= 0
+    assert (
+        metrics["step2_test_3d"]["opt"]["rmse_error_m"]
+        >= metrics["step2_test_3d"]["opt"]["mean_error_m"]
+    )
     assert metrics["step2_test_3d"]["opt"]["tp"] == 2
     assert metrics["step2_test_3d"]["opt"]["fp"] == 1
     assert metrics["step2_test_3d"]["opt"]["fn"] == 1

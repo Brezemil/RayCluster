@@ -141,46 +141,89 @@ def _parse_class_names_from_yaml(data_yaml: Path) -> dict[int, str]:
     return {}
 
 
-def _load_footprints_geojson(
-    geojson_path: Path,
-) -> tuple[dict[str, TileOrigin], list[ExternalGT3D]]:
-    """Extract tile origins and pre-clustered ``object_3d`` entries from RayLabel GeoJSON."""
-    tile_map: dict[str, TileOrigin] = {}
-    objects_3d: list[ExternalGT3D] = []
-    if not geojson_path.is_file():
-        return tile_map, objects_3d
+def _parse_geojson_gt_feature(
+    feat: dict[str, Any],
+    default_id: str,
+    *,
+    require_object_3d: bool,
+    project_frame: ProjectFrame | None = None,
+) -> ExternalGT3D | None:
+    """Parse one GeoJSON Point/Polygon feature into ``ExternalGT3D`` (converting WGS84 if requested)."""
+    props = _as_dict_sa(feat.get("properties"))
+    if require_object_3d and props.get("feature_type", "") != "object_3d":
+        return None
+    geom = _as_dict_sa(feat.get("geometry"))
+    gtype = str(geom.get("type", ""))
+    coords = _as_list_any(geom.get("coordinates"))
+    cls_name = str(props.get("class_name") or props.get("class") or props.get("label") or "object")
+    obj_id = str(props.get("object_id") or props.get("cluster_id") or default_id)
+    split = str(props.get("split", ""))
+    tiles = tuple(str(t) for t in _as_list_any(props.get("tiles")))
 
-    payload = json.loads(geojson_path.read_text(encoding="utf-8"))
-    for feat in payload.get("features", []):
-        props: dict[str, Any] = feat.get("properties", {})
-        ftype = props.get("feature_type", "")
-        if ftype == "object_3d":
-            geom = feat.get("geometry", {})
-            coords_raw = geom.get("coordinates", [])
-            poly_utm: Points2D | None = None
-            cx, cy = 0.0, 0.0
-            if geom.get("type") == "Polygon" and coords_raw:
-                pts = np.asarray(coords_raw[0], dtype=np.float64)[:, :2]
-                if len(pts) >= 4:
-                    pts = pts[:-1]
-                poly_utm = as_points2d(pts)
-                cx = float(np.mean(poly_utm[:, 0]))
-                cy = float(np.mean(poly_utm[:, 1]))
-            elif geom.get("type") == "Point" and len(coords_raw) >= 2:
-                cx, cy = float(coords_raw[0]), float(coords_raw[1])
-            tiles = tuple(str(t) for t in props.get("tiles", []))
-            objects_3d.append(
-                ExternalGT3D(
-                    object_id=str(props.get("object_id", f"obj_{len(objects_3d)}")),
-                    class_name=str(props.get("label", "object")),
-                    centroid_utm=(cx, cy, 0.0),
-                    radius_m=float(props.get("radius_m", 1.0)),
-                    footprint_utm=poly_utm,
-                    split=str(props.get("split", "")),
-                    tiles=tiles,
-                )
-            )
-    return tile_map, objects_3d
+    if gtype == "Point" and len(coords) >= 2:
+        ux, uy = float(coords[0]), float(coords[1])
+        uz = float(coords[2]) if len(coords) >= 3 else 0.0
+        if project_frame is not None and abs(ux) <= 180.0 and abs(uy) <= 90.0:
+            ux, uy = project_frame.wgs84_to_utm(ux, uy)
+        default_rad = 1.0 if require_object_3d else 1.5
+        return ExternalGT3D(
+            object_id=obj_id,
+            class_name=cls_name,
+            centroid_utm=(ux, uy, uz),
+            radius_m=float(props.get("radius_m", default_rad)),
+            split=split,
+            tiles=tiles,
+        )
+
+    if gtype == "Polygon" and coords:
+        ring_coords = _as_list_any(coords[0])
+        if not ring_coords:
+            return None
+        pts_raw = np.asarray(ring_coords, dtype=np.float64)[:, :2]
+        if len(pts_raw) >= 4:
+            pts_raw = pts_raw[:-1]
+        if project_frame is not None:
+            pts_xy = [
+                list(project_frame.wgs84_to_utm(float(pt[0]), float(pt[1])))
+                if (abs(float(pt[0])) <= 180.0 and abs(float(pt[1])) <= 90.0)
+                else [float(pt[0]), float(pt[1])]
+                for pt in pts_raw
+            ]
+            poly_utm = as_points2d(np.array(pts_xy, dtype=np.float64))
+        else:
+            poly_utm = as_points2d(pts_raw)
+        cx = float(np.mean(poly_utm[:, 0]))
+        cy = float(np.mean(poly_utm[:, 1]))
+        computed_rad = float(np.max(np.linalg.norm(poly_utm - np.array([[cx, cy]]), axis=1)))
+        rad = float(props["radius_m"]) if "radius_m" in props else max(computed_rad, 0.5)
+        return ExternalGT3D(
+            object_id=obj_id,
+            class_name=cls_name,
+            centroid_utm=(cx, cy, 0.0),
+            radius_m=rad,
+            footprint_utm=poly_utm,
+            split=split,
+            tiles=tiles,
+        )
+
+    return None
+
+
+def _load_footprints_geojson(geojson_path: Path) -> list[ExternalGT3D]:
+    """Extract pre-clustered ``object_3d`` entries from a RayLabel ``footprints.geojson``."""
+    if not geojson_path.is_file():
+        return []
+    payload: Any = json.loads(geojson_path.read_text(encoding="utf-8"))
+    out: list[ExternalGT3D] = []
+    for feat_raw in _as_list_any(_as_dict_sa(payload).get("features")):
+        if not isinstance(feat_raw, dict):
+            continue
+        parsed = _parse_geojson_gt_feature(
+            _as_dict_sa(feat_raw), f"obj_{len(out)}", require_object_3d=True
+        )
+        if parsed is not None:
+            out.append(parsed)
+    return out
 
 
 def _infer_tile_origin(
@@ -305,6 +348,57 @@ def _load_slice_metadata(dataset_dir: Path) -> dict[str, TileOrigin]:
     return origins
 
 
+def _parse_coco_header(
+    payload_d: dict[str, Any],
+    split: str,
+) -> tuple[
+    dict[Any, dict[str, Any]],
+    dict[str, str],
+    dict[int, str],
+    dict[str, TileOrigin],
+    dict[str, tuple[int, int]],
+]:
+    """Parse COCO ``images`` and ``categories`` blocks into unified lookup tables."""
+    images_by_id: dict[Any, dict[str, Any]] = {}
+    id_to_file: dict[str, str] = {}
+    origins: dict[str, TileOrigin] = {}
+    dims_cache: dict[str, tuple[int, int]] = {}
+
+    for im_raw in _as_list_any(payload_d.get("images")):
+        im = _as_dict_sa(im_raw)
+        img_id: Any = im.get("id")
+        fname = str(im.get("file_name", f"{img_id}.png"))
+        if img_id is not None:
+            images_by_id[img_id] = im
+            if im.get("file_name"):
+                id_to_file[str(img_id)] = fname
+        tile_coords = _as_list_any(im.get("tile"))
+        w = int(im.get("width", 1024))
+        h = int(im.get("height", 1024))
+        dims_cache[fname] = (w, h)
+        if fname and "source_image" in im and len(tile_coords) == 4:
+            x0, y0, x1, y1 = (int(v) for v in tile_coords)
+            read_w = max(1, x1 - x0)
+            read_h = max(1, y1 - y0)
+            origins[fname] = TileOrigin(
+                tile_filename=fname,
+                source_image=str(im["source_image"]),
+                x0=x0,
+                y0=y0,
+                read_w=read_w,
+                read_h=read_h,
+                out_w=int(im.get("width", read_w)),
+                out_h=int(im.get("height", read_h)),
+                split=split,
+            )
+
+    cat_map: dict[int, str] = {}
+    for cat_raw in _as_list_any(payload_d.get("categories")):
+        cat = _as_dict_sa(cat_raw)
+        cat_map[int(cat["id"])] = str(cat["name"])
+    return images_by_id, id_to_file, cat_map, origins, dims_cache
+
+
 def _load_coco_lookup(
     coco_path: Path,
     split: str,
@@ -315,35 +409,7 @@ def _load_coco_lookup(
     payload: Any = json.loads(coco_path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         return {}, {}, {}
-    payload_d = _as_dict_sa(payload)
-    id_to_file: dict[str, str] = {}
-    origins: dict[str, TileOrigin] = {}
-    for im_raw in _as_list_any(payload_d.get("images")):
-        im = _as_dict_sa(im_raw)
-        img_id: Any = im.get("id")
-        fname = str(im.get("file_name", ""))
-        if img_id is not None and fname:
-            id_to_file[str(img_id)] = fname
-        tile_coords = _as_list_any(im.get("tile"))
-        if fname and "source_image" in im and len(tile_coords) == 4:
-            x0, y0, x1, y1 = (int(v) for v in tile_coords)
-            w = int(im.get("width", max(1, x1 - x0)))
-            h = int(im.get("height", max(1, y1 - y0)))
-            origins[fname] = TileOrigin(
-                tile_filename=fname,
-                source_image=str(im["source_image"]),
-                x0=x0,
-                y0=y0,
-                read_w=max(1, x1 - x0),
-                read_h=max(1, y1 - y0),
-                out_w=w,
-                out_h=h,
-                split=split,
-            )
-    cat_map: dict[int, str] = {}
-    for cat_raw in _as_list_any(payload_d.get("categories")):
-        cat = _as_dict_sa(cat_raw)
-        cat_map[int(cat["id"])] = str(cat["name"])
+    _, id_to_file, cat_map, origins, _ = _parse_coco_header(_as_dict_sa(payload), split)
     return id_to_file, cat_map, origins
 
 
@@ -459,34 +525,9 @@ def _load_coco_annotations_or_preds(
 
     # Case B: COCO dataset dict {"images", "annotations", "categories"}
     payload_d = _as_dict_sa(payload)
-    images_by_id: dict[Any, dict[str, Any]] = {}
-    for im_raw in _as_list_any(payload_d.get("images")):
-        im = _as_dict_sa(im_raw)
-        img_id = im["id"]
-        images_by_id[img_id] = im
-        fname = str(im.get("file_name", f"{img_id}.png"))
-        w = int(im.get("width", 1024))
-        h = int(im.get("height", 1024))
-        dims_cache[fname] = (w, h)
-        tile_coords = _as_list_any(im.get("tile"))
-        if "source_image" in im and len(tile_coords) == 4:
-            x0, y0, x1, y1 = (int(v) for v in tile_coords)
-            origins[fname] = TileOrigin(
-                tile_filename=fname,
-                source_image=str(im["source_image"]),
-                x0=x0,
-                y0=y0,
-                read_w=max(1, x1 - x0),
-                read_h=max(1, y1 - y0),
-                out_w=w,
-                out_h=h,
-                split=split,
-            )
-
-    cat_names: dict[int, str] = {}
-    for cat_raw in _as_list_any(payload_d.get("categories")):
-        cat = _as_dict_sa(cat_raw)
-        cat_names[int(cat["id"])] = str(cat["name"])
+    images_by_id, _, cat_names, hdr_origins, hdr_dims = _parse_coco_header(payload_d, split)
+    origins.update(hdr_origins)
+    dims_cache.update(hdr_dims)
 
     dets_dict: list[Detection2D] = []
     for ann_raw in _as_list_any(payload_d.get("annotations")):
@@ -747,7 +788,7 @@ def _load_csv_predictions(
             origin = _infer_tile_origin(fname, w, h, split, origins)
             origins.setdefault(fname, origin)
 
-            cls_raw = row.get("class") or row.get("label")
+            cls_raw = row.get("class_name") or row.get("class") or row.get("label")
             if cls_raw:
                 cls_name = str(cls_raw)
             else:
@@ -817,9 +858,8 @@ def load_raylabel_dataset(
             i: str(c) for i, c in enumerate(_as_list_any(export_summary.get("categories")))
         }
 
-    known_origins, geo_objects = _load_footprints_geojson(root / "footprints.geojson")
-    slice_meta_origins = _load_slice_metadata(root)
-    known_origins.update(slice_meta_origins)
+    geo_objects = _load_footprints_geojson(root / "footprints.geojson")
+    known_origins = _load_slice_metadata(root)
     splits_out: dict[str, DatasetSplitData] = {}
     all_cats: set[str] = set(yaml_names.values())
 
@@ -927,6 +967,12 @@ def _resolve_prediction_target(
     pred_format: PredFormat,
 ) -> tuple[PredFormat, Path | None, bool]:
     """Resolve format, path, and whether to filter flat shared directories by split tile stems."""
+    if src.is_file():
+        fmt_file: PredFormat = pred_format
+        if fmt_file == "auto":
+            fmt_file = "csv" if src.suffix.lower() == ".csv" else "coco"
+        return fmt_file, src, False
+
     cand_coco = [
         src / f"predictions_{split}.json",
         src / f"{split}_predictions.json",
@@ -1018,8 +1064,6 @@ def split_has_prediction_source(
     src = Path(preds_source).resolve()
     if not src.exists():
         return False
-    if src.is_file():
-        return True
     fmt, target, is_shared = _resolve_prediction_target(src, split, pred_format)
     if target is None:
         return False
@@ -1051,32 +1095,6 @@ def load_split_predictions(
 
     pred_yaml = _parse_class_names_from_yaml(src / "data.yaml") if src.is_dir() else {}
     class_map = pred_yaml if pred_yaml else {i: name for i, name in enumerate(class_names)}
-
-    if src.is_file():
-        suf = src.suffix.lower()
-        fmt = pred_format
-        if fmt == "auto":
-            fmt = "csv" if suf == ".csv" else "coco"
-        if fmt == "csv":
-            dets, _, _ = _load_csv_predictions(
-                src,
-                image_paths=split_data.image_paths,
-                known_origins=split_data.tile_origins,
-                split=split,
-                class_names_map=class_map,
-            )
-            return dets
-        dets, _, _ = _load_coco_annotations_or_preds(
-            src,
-            is_predictions=True,
-            image_paths=split_data.image_paths,
-            known_origins=split_data.tile_origins,
-            split=split,
-            class_names_fallback=class_map,
-            coco_id_to_filename=split_data.coco_id_to_filename,
-            coco_category_id_to_name=split_data.coco_category_id_to_name,
-        )
-        return dets
 
     fmt, target, filter_shared = _resolve_prediction_target(src, split, pred_format)
     if target is None:
@@ -1139,56 +1157,17 @@ def load_external_gt_geojson(
     p = Path(geojson_path).resolve()
     if not p.is_file():
         raise FileNotFoundError(f"External GT GeoJSON not found: {p}")
-    payload = json.loads(p.read_text(encoding="utf-8"))
+    payload: Any = json.loads(p.read_text(encoding="utf-8"))
     out: list[ExternalGT3D] = []
-    for idx, feat in enumerate(payload.get("features", [])):
-        props: dict[str, Any] = feat.get("properties", {})
-        geom = feat.get("geometry", {})
-        gtype = str(geom.get("type", ""))
-        coords = geom.get("coordinates", [])
-        cls_name = str(props.get("class") or props.get("label") or "object")
-        obj_id = str(props.get("object_id") or props.get("cluster_id") or f"ext_gt_{idx}")
-        split = str(props.get("split", ""))
-
-        if gtype == "Point" and len(coords) >= 2:
-            raw_x, raw_y = float(coords[0]), float(coords[1])
-            raw_z = float(coords[2]) if len(coords) >= 3 else 0.0
-            ux, uy = (
-                project_frame.wgs84_to_utm(raw_x, raw_y)
-                if (abs(raw_x) <= 180.0 and abs(raw_y) <= 90.0)
-                else (raw_x, raw_y)
-            )
-            out.append(
-                ExternalGT3D(
-                    object_id=obj_id,
-                    class_name=cls_name,
-                    centroid_utm=(ux, uy, raw_z),
-                    radius_m=float(props.get("radius_m", 1.5)),
-                    split=split,
-                )
-            )
-        elif gtype == "Polygon" and coords:
-            pts_raw = np.asarray(coords[0], dtype=np.float64)
-            if len(pts_raw) >= 4:
-                pts_raw = pts_raw[:-1]
-            pts_xy: list[list[float]] = []
-            for pt in pts_raw:
-                px, py = float(pt[0]), float(pt[1])
-                if abs(px) <= 180.0 and abs(py) <= 90.0:
-                    px, py = project_frame.wgs84_to_utm(px, py)
-                pts_xy.append([px, py])
-            poly_utm = as_points2d(np.array(pts_xy, dtype=np.float64))
-            cx = float(np.mean(poly_utm[:, 0]))
-            cy = float(np.mean(poly_utm[:, 1]))
-            rad = float(np.max(np.linalg.norm(poly_utm - np.array([[cx, cy]]), axis=1)))
-            out.append(
-                ExternalGT3D(
-                    object_id=obj_id,
-                    class_name=cls_name,
-                    centroid_utm=(cx, cy, 0.0),
-                    radius_m=max(rad, 0.5),
-                    footprint_utm=poly_utm,
-                    split=split,
-                )
-            )
+    for idx, feat_raw in enumerate(_as_list_any(_as_dict_sa(payload).get("features"))):
+        if not isinstance(feat_raw, dict):
+            continue
+        parsed = _parse_geojson_gt_feature(
+            _as_dict_sa(feat_raw),
+            f"ext_gt_{idx}",
+            require_object_3d=False,
+            project_frame=project_frame,
+        )
+        if parsed is not None:
+            out.append(parsed)
     return out

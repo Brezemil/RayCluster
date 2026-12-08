@@ -15,6 +15,7 @@ from shapely.geometry import Polygon  # type: ignore[import-untyped]
 from shapely.ops import unary_union  # type: ignore[import-untyped]
 
 from raycluster._typed.raster import polygonize_binary_mask
+from raycluster.geometry import diamond_ring
 from raycluster.types import Points2D, as_points2d
 
 
@@ -99,12 +100,7 @@ def union_footprints(rings: Sequence[Points2D], cx: float, cy: float) -> Points2
             if float(g.area) > 1e-6:
                 polys.append(g)
     if not polys:
-        return as_points2d(
-            np.array(
-                [[cx - 0.25, cy], [cx, cy - 0.25], [cx + 0.25, cy], [cx, cy + 0.25]],
-                dtype=np.float64,
-            )
-        )
+        return diamond_ring(cx, cy, radius_m=0.25)
     merged: Any = unary_union(polys)
     parts = _polygon_parts(merged)
     if len(parts) == 1:

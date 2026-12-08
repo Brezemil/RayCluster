@@ -5,6 +5,10 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
+import numpy as np
+import pytest
+
+from raycluster._typed.cluster_ops import sorted_knn_distances
 from raycluster._typed.o3d import MeshScene
 from raycluster._typed.odm import load_reconstruction, resolve_odm_paths
 from raycluster.clustering import (
@@ -12,8 +16,10 @@ from raycluster.clustering import (
     evaluate_operating_point,
     grid_search_train_val,
 )
+from raycluster.config import RayClusterConfig
 from raycluster.io import load_raylabel_dataset, load_split_predictions
 from raycluster.raycaster import RaycastedDetection, TileRaycaster, build_gt_3d_for_splits
+from raycluster.types import as_points2d
 from tests.synthetic_survey import build_synthetic_survey, write_synthetic_predictions
 
 
@@ -130,3 +136,24 @@ def test_train_val_grid_search_zero_test_leakage_and_iou_matching(tmp_path: Path
     assert len(clusters_test) >= 2
     assert eval_iou.tp >= 2
     assert eval_iou.fn == 1  # te_mound_missed
+    assert math.isfinite(eval_iou.rmse_error_m)
+    assert eval_iou.rmse_error_m >= eval_iou.mean_error_m >= 0.0
+
+
+def test_config_scientific_validation_and_knn_core_distance() -> None:
+    with pytest.raises(ValueError, match="eps_grid"):
+        RayClusterConfig(eps_grid=(-1.0,))
+    with pytest.raises(ValueError, match="conf_grid"):
+        RayClusterConfig(conf_grid=(1.5,))
+    with pytest.raises(ValueError, match="match_mode='iou'"):
+        RayClusterConfig(match_mode="iou", match_threshold=2.5)
+
+    # Regular 1m grid + outlier: with min_samples=2 -> (m-1)=1st nearest neighbor is 1.0 m!
+    pts = as_points2d(
+        np.array([[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0], [10.0, 0.0]], dtype=np.float64)
+    )
+    curves_m2, _, _ = sorted_knn_distances(pts, min_samples=2)
+    curves_m3, _, _ = sorted_knn_distances(pts, min_samples=3)
+    assert len(curves_m2) == 5
+    np.testing.assert_allclose(curves_m2, [1.0, 1.0, 1.0, 1.0, 7.0], atol=1e-9)
+    np.testing.assert_allclose(curves_m3, [1.0, 1.0, 2.0, 2.0, 8.0], atol=1e-9)

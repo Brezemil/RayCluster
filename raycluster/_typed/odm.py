@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import logging
 import re
@@ -14,6 +15,7 @@ from typing import Any, cast
 import numpy as np
 import pyproj
 
+from raycluster._typed.raster import read_raster_crs
 from raycluster.camera import (
     FisheyeIntrinsics,
     Intrinsics,
@@ -28,12 +30,16 @@ from raycluster.types import (
     Int64Array,
     Points2D,
     Points3D,
-    UInt8Image,
     as_points2d,
     as_points3d,
 )
 
 logger = logging.getLogger(__name__)
+
+
+@functools.lru_cache(maxsize=16)
+def _cached_transformer(src_crs: str, dst_crs: str) -> pyproj.Transformer:
+    return pyproj.Transformer.from_crs(src_crs, dst_crs, always_xy=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,16 +77,14 @@ class ProjectFrame:
         """Convert UTM easting/northing into WGS84 ``(lon, lat)`` using ``epsg`` (or passthrough)."""
         if self.epsg is None:
             return x, y
-        transformer = pyproj.Transformer.from_crs(f"EPSG:{self.epsg}", "EPSG:4326", always_xy=True)
-        lon, lat = transformer.transform(x, y)
+        lon, lat = _cached_transformer(f"EPSG:{self.epsg}", "EPSG:4326").transform(x, y)
         return float(lon), float(lat)
 
     def wgs84_to_utm(self, lon: float, lat: float) -> tuple[float, float]:
         """Convert WGS84 ``(lon, lat)`` into project UTM ``(x, y)`` meters."""
         if self.epsg is None:
             return lon, lat
-        transformer = pyproj.Transformer.from_crs("EPSG:4326", f"EPSG:{self.epsg}", always_xy=True)
-        x, y = transformer.transform(lon, lat)
+        x, y = _cached_transformer("EPSG:4326", f"EPSG:{self.epsg}").transform(lon, lat)
         return float(x), float(y)
 
 
@@ -291,25 +295,16 @@ def load_project_frame(path: Path, ortho_path: Path | None = None) -> ProjectFra
 
     if target_ortho is not None:
         with contextlib.suppress(Exception):
-            from osgeo import gdal  # type: ignore[import-untyped]
-
-            ds = gdal.Open(str(target_ortho))
-            if ds is not None:
-                pwkt = str(ds.GetProjection() or "")
-                if pwkt:
-                    crs_wkt = pwkt
-                    with contextlib.suppress(Exception):
-                        crs_o = pyproj.CRS.from_wkt(pwkt)
-                        if epsg is None:
-                            epsg = crs_o.to_epsg()
+            pwkt, ortho_epsg = read_raster_crs(target_ortho)
+            if pwkt:
+                crs_wkt = pwkt
+            if epsg is None and ortho_epsg is not None:
+                epsg = ortho_epsg
 
     if epsg is not None:
         with contextlib.suppress(Exception):
-            crs_final = pyproj.CRS.from_epsg(epsg)
             if not crs_wkt:
-                crs_wkt = crs_final.to_wkt()
-            if not proj4:
-                proj4 = crs_final.to_proj4()
+                crs_wkt = pyproj.CRS.from_epsg(epsg).to_wkt()
 
     return ProjectFrame(epsg=epsg, crs_wkt=crs_wkt, proj4=proj4, offset_xyz=offset_xyz)
 
@@ -607,8 +602,3 @@ def save_synthetic_reconstruction(
             (georef_dir / "proj.txt").write_text(f"{project_frame.proj4}\n", encoding="utf-8")
 
     return rec_file
-
-
-def dummy_uint8_placeholder() -> UInt8Image:
-    """Unused import stabilizer."""
-    return np.zeros((1, 1, 3), dtype=np.uint8)

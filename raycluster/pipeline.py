@@ -7,11 +7,11 @@ import json
 import logging
 import math
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-
+from raycluster import __version__
 from raycluster._typed.o3d import MeshScene
 from raycluster._typed.odm import load_reconstruction, resolve_odm_paths
 from raycluster._typed.raster import load_ortho_backdrop, rasterize_heatmap_and_write_geotiff
@@ -43,6 +43,7 @@ from raycluster.io import (
     load_split_predictions,
     split_has_prediction_source,
 )
+from raycluster.metrics import mean_and_sample_std
 from raycluster.raycaster import (
     GTCluster3D,
     RaycastedDetection,
@@ -97,6 +98,7 @@ def _serialize_eval_result(res: Split3DEvalResult) -> dict[str, Any]:
         "median_error_m": round(res.median_error_m, 4)
         if math.isfinite(res.median_error_m)
         else None,
+        "rmse_error_m": round(res.rmse_error_m, 4) if math.isfinite(res.rmse_error_m) else None,
         "mean_iou_3d": round(res.mean_iou_3d, 6),
         "per_class": res.per_class,
     }
@@ -196,6 +198,7 @@ def _write_grid_and_class_csvs(
                 "3d_recall",
                 "3d_f1",
                 "3d_mean_error_m",
+                "3d_rmse_error_m",
             ],
         )
         w.writeheader()
@@ -203,6 +206,7 @@ def _write_grid_and_class_csvs(
             m2 = eval_2d_test.per_class_at_c_star.get(cls_name)
             m3 = test_opt.per_class.get(cls_name, {})
             err3 = float(m3.get("mean_error_m", math.nan))
+            rmse3 = float(m3.get("rmse_error_m", math.nan))
             w.writerow(
                 {
                     "class_name": cls_name,
@@ -218,6 +222,7 @@ def _write_grid_and_class_csvs(
                     "3d_recall": f"{float(m3.get('recall', 0.0)):.4f}",
                     "3d_f1": f"{float(m3.get('f1', 0.0)):.4f}",
                     "3d_mean_error_m": f"{err3:.3f}" if math.isfinite(err3) else "",
+                    "3d_rmse_error_m": f"{rmse3:.3f}" if math.isfinite(rmse3) else "",
                 }
             )
 
@@ -277,7 +282,7 @@ def run_evaluation_pipeline(config: RayClusterConfig) -> EvaluationArtifacts:
     )
 
     raycaster = TileRaycaster(scene, recon.views, recon.project_frame)
-    gt_clusters_by_split, _gt_raycasts = build_gt_3d_for_splits(
+    gt_clusters_by_split, gt_raycasts = build_gt_3d_for_splits(
         raycaster,
         dataset.splits,
         geojson_gt_objects=dataset.geojson_gt_objects,
@@ -294,6 +299,7 @@ def run_evaluation_pipeline(config: RayClusterConfig) -> EvaluationArtifacts:
     }
     pred_dets_by_split: dict[str, list[Detection2D]] = {}
     pred_rcs_by_split: dict[str, list[RaycastedDetection]] = {}
+    raycast_telemetry: dict[str, dict[str, int]] = {}
     active_cal_splits: list[str] = []
 
     for split, sdata in dataset.splits.items():
@@ -322,6 +328,15 @@ def run_evaluation_pipeline(config: RayClusterConfig) -> EvaluationArtifacts:
                 "Split '%s': %d prediction boxes missed mesh or camera view.", split, skipped
             )
         pred_rcs_by_split[split] = rcs
+        gt_rcs_split = gt_raycasts.get(split, [])
+        raycast_telemetry[split] = {
+            "gt_2d": len(sdata.gt_detections),
+            "gt_raycasted": len(gt_rcs_split),
+            "gt_skipped": max(0, len(sdata.gt_detections) - len(gt_rcs_split)),
+            "pred_2d": len(dets),
+            "pred_raycasted": len(rcs),
+            "pred_skipped": skipped,
+        }
         if split in ("train", "val") and (has_src or len(dets) > 0):
             active_cal_splits.append(split)
 
@@ -536,50 +551,25 @@ def run_evaluation_pipeline(config: RayClusterConfig) -> EvaluationArtifacts:
     snippets_root = out_dir / "snippets"
     snippet_paths: list[Path] = []
     for status, item in _select_snippet_items(test_opt, config.max_snippets):
+        fallback_pts: list[tuple[str, float, float]] | None = None
         if status == "TP":
-            out_snip = plot_cluster_snippet(
-                status="TP",
-                pred_cluster=item.pred,
-                gt_cluster=item.gt,
-                distance_m=item.distance_m,
-                iou_3d=item.iou_3d,
-                eps_m=test_opt.eps_m,
-                match_threshold=test_opt.match_threshold,
-                match_mode=test_opt.match_mode,
-                ortho_path=odm_paths.ortho_path,
-                split_data=eval_split_data,
-                all_pred_dets=eval_pred_2d,
-                margin_m=config.snippet_margin_m,
-                out_path=snippets_root / "TP" / f"{item.pred.cluster_id}.png",
-            )
+            pred_c, gt_c, dist_m, iou_v = item.pred, item.gt, item.distance_m, item.iou_3d
+            out_file = snippets_root / "TP" / f"{item.pred.cluster_id}.png"
         elif status == "FP":
-            out_snip = plot_cluster_snippet(
-                status="FP",
-                pred_cluster=item,
-                gt_cluster=None,
-                distance_m=None,
-                iou_3d=None,
-                eps_m=test_opt.eps_m,
-                match_threshold=test_opt.match_threshold,
-                match_mode=test_opt.match_mode,
-                ortho_path=odm_paths.ortho_path,
-                split_data=eval_split_data,
-                all_pred_dets=eval_pred_2d,
-                margin_m=config.snippet_margin_m,
-                out_path=snippets_root / "FP" / f"{item.cluster_id}.png",
-            )
+            pred_c, gt_c, dist_m, iou_v = item, None, None, None
+            out_file = snippets_root / "FP" / f"{item.cluster_id}.png"
         else:
-            fallback_pts = (
-                None
-                if item.member_raycasts
-                else project_gt_point_to_split_tiles(raycaster, item, eval_split_data)
-            )
-            out_snip = plot_cluster_snippet(
-                status="FN",
-                pred_cluster=None,
-                gt_cluster=item,
-                distance_m=None,
-                iou_3d=None,
+            pred_c, gt_c, dist_m, iou_v = None, item, None, None
+            out_file = snippets_root / "FN" / f"{item.gt_id}.png"
+            if not item.member_raycasts:
+                fallback_pts = project_gt_point_to_split_tiles(raycaster, item, eval_split_data)
+        snippet_paths.append(
+            plot_cluster_snippet(
+                status=status,
+                pred_cluster=pred_c,
+                gt_cluster=gt_c,
+                distance_m=dist_m,
+                iou_3d=iou_v,
                 eps_m=test_opt.eps_m,
                 match_threshold=test_opt.match_threshold,
                 match_mode=test_opt.match_mode,
@@ -587,14 +577,16 @@ def run_evaluation_pipeline(config: RayClusterConfig) -> EvaluationArtifacts:
                 split_data=eval_split_data,
                 all_pred_dets=eval_pred_2d,
                 margin_m=config.snippet_margin_m,
-                out_path=snippets_root / "FN" / f"{item.gt_id}.png",
+                out_path=out_file,
                 fallback_tile_points=fallback_pts,
             )
-        snippet_paths.append(out_snip)
+        )
 
     _write_grid_and_class_csvs(out_dir, grid_res, test_opt, eval_2d_test)
 
     metrics_payload: dict[str, Any] = {
+        "raycluster_version": __version__,
+        "timestamp_utc": datetime.now(UTC).isoformat(),
         "model_name": config.model_name,
         "odm_dir": str(config.odm_dir),
         "dataset_dir": str(config.dataset_dir),
@@ -604,6 +596,16 @@ def run_evaluation_pipeline(config: RayClusterConfig) -> EvaluationArtifacts:
         "match_mode": config.match_mode,
         "match_threshold": config.match_threshold,
         "epsg": recon.project_frame.epsg,
+        "hyperparameter_grids": {
+            "min_samples": list(config.min_samples),
+            "eps_grid": list(config.eps_grid),
+            "conf_grid": list(config.conf_grid),
+            "match_threshold_grid": list(config.match_threshold_grid),
+            "gt_cluster_eps_m": config.gt_cluster_eps_m,
+            "std_conf": config.std_conf,
+            "heatmap_pixel_size_m": config.heatmap_pixel_size_m,
+        },
+        "raycast_telemetry": raycast_telemetry,
         "step1_train_val": {
             "best_min_samples": grid_res.best_min_samples,
             "best_eps_m": grid_res.best_eps_m,
@@ -676,15 +678,6 @@ def run_evaluation_pipeline(config: RayClusterConfig) -> EvaluationArtifacts:
     )
 
 
-def _mean_std(vals: list[float]) -> tuple[float, float]:
-    clean = [v for v in vals if math.isfinite(v)]
-    if not clean:
-        return 0.0, 0.0
-    mean_v = float(np.mean(clean))
-    std_v = float(np.std(clean, ddof=1)) if len(clean) >= 2 else 0.0
-    return mean_v, std_v
-
-
 def run_batch_comparison(
     run_dirs_by_group: dict[str, list[Path]],
     output_dir: Path,
@@ -703,16 +696,29 @@ def run_batch_comparison(
         if not loaded:
             continue
 
-        ap50_m, ap50_s = _mean_std([float(d["step2_test_2d"]["ap_50"]) for d in loaded])
-        f2d_m, f2d_s = _mean_std([float(d["step2_test_2d"]["at_c_star"]["f1"]) for d in loaded])
-        p3d_m, p3d_s = _mean_std([float(d["step2_test_3d"]["opt"]["precision"]) for d in loaded])
-        r3d_m, r3d_s = _mean_std([float(d["step2_test_3d"]["opt"]["recall"]) for d in loaded])
-        f3d_m, f3d_s = _mean_std([float(d["step2_test_3d"]["opt"]["f1"]) for d in loaded])
-        err_m, err_s = _mean_std(
+        ap50_m, ap50_s = mean_and_sample_std([float(d["step2_test_2d"]["ap_50"]) for d in loaded])
+        f2d_m, f2d_s = mean_and_sample_std(
+            [float(d["step2_test_2d"]["at_c_star"]["f1"]) for d in loaded]
+        )
+        p3d_m, p3d_s = mean_and_sample_std(
+            [float(d["step2_test_3d"]["opt"]["precision"]) for d in loaded]
+        )
+        r3d_m, r3d_s = mean_and_sample_std(
+            [float(d["step2_test_3d"]["opt"]["recall"]) for d in loaded]
+        )
+        f3d_m, f3d_s = mean_and_sample_std([float(d["step2_test_3d"]["opt"]["f1"]) for d in loaded])
+        err_m, err_s = mean_and_sample_std(
             [
                 float(d["step2_test_3d"]["opt"]["mean_error_m"])
                 for d in loaded
                 if d["step2_test_3d"]["opt"]["mean_error_m"] is not None
+            ]
+        )
+        rmse_m, rmse_s = mean_and_sample_std(
+            [
+                float(d["step2_test_3d"]["opt"]["rmse_error_m"])
+                for d in loaded
+                if d["step2_test_3d"]["opt"].get("rmse_error_m") is not None
             ]
         )
 
@@ -732,6 +738,8 @@ def run_batch_comparison(
                 "test_3d_f1_std": round(f3d_s, 6),
                 "test_3d_mean_error_m_mean": round(err_m, 4),
                 "test_3d_mean_error_m_std": round(err_s, 4),
+                "test_3d_rmse_error_m_mean": round(rmse_m, 4),
+                "test_3d_rmse_error_m_std": round(rmse_s, 4),
             }
         )
 

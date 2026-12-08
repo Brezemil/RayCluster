@@ -13,7 +13,7 @@ In tiled drone photogrammetry workflows, a single physical object frequently spa
 - **Leakage-Free Two-Stage Calibration**: Jointly grid-searches DBSCAN `(min_samples, eps_m, conf_threshold)` and 2D `c*` strictly on `train + val`, then freezes parameters before evaluating `test`.
 - **Distortion-Aware & Single-Ray Modes**: Supports multi-ray perimeter + interior grid casting with MAD foreground depth filtering (`robust`, default) or fast single center-ray casting (`center`).
 - **Dual 3D Matching Criteria**: Evaluates `test` clusters against 3D ground truth by either horizontal Euclidean centroid distance (`--match-mode distance`) or 3D footprint Intersection-over-Union (`--match-mode iou`), plus adaptable threshold sensitivity sweeps.
-- **Publication-Ready Visual & GIS Outputs**: Generates comparison charts, grid-search heatmaps, k-NN elbow plots, PR/F1 curves, orthophoto cluster maps, GDAL GeoTIFF heatmaps, QGIS GeoJSONs, UTM/WGS84 coordinate tables, dual-panel `TP`/`FP`/`FN` snippets, and multi-model `mean +/- std` comparisons.
+- **Publication-Ready Visual & GIS Outputs**: Generates comparison charts, grid-search heatmaps, `(m - 1)`-NN elbow plots, PR/F1 curves, orthophoto cluster maps, GDAL GeoTIFF heatmaps, QGIS GeoJSONs, UTM/WGS84 coordinate tables, dual-panel `TP`/`FP`/`FN` snippets, and multi-model `mean +/- std` comparisons.
 
 ---
 
@@ -42,19 +42,28 @@ $$
 
 Using the parent view's calibrated lens distortion model (`perspective`, `simple_radial`, `brown`, or `fisheye`) and pose `(R, t)`, `TileRaycaster` traces rays against an origin-centered Embree triangle mesh. In `robust` mode, outliers behind foreground relief are filtered via Median Absolute Deviation (`MAD`) around the median ray depth before aggregating the median 3D centroid and repairing/unioning projected UTM polygons.
 
-### 2. Per-Class Spatial Clustering, Assignment & Batch Aggregation
+### 2. Per-Class Spatial Clustering, Kneedle Knee & Assignment
 
-Predictions passing `confidence >= c` are clustered independently per class in projected UTM coordinates using `DBSCAN(eps_m, min_samples)`. Each cluster aggregates overlapping views into a mean centroid and unified footprint polygon, then matches 1-to-1 greedily per class against 3D ground truth by either Euclidean centroid distance (`d <= match_threshold`) or 3D footprint overlap (`IoU >= match_threshold`). Model precision, recall, F1 score, and multi-seed sample standard deviation follow:
+Predictions passing `confidence >= c` are clustered independently per class in projected UTM coordinates using `DBSCAN(eps_m, min_samples)`. Following Ester et al. (1996), core-point reachability for `min_samples = m` corresponds to the `(m - 1)`-th distinct nearest neighbor (`max(1, m - 1)`). Clusters match 1-to-1 greedily per class against 3D ground truth by either Euclidean centroid distance (`d <= match_threshold`) or 3D footprint overlap (`IoU >= match_threshold`). Model precision, recall, F1 score, geodetic localization RMSE across `M` matched clusters, and multi-run sample standard deviation (`N - 1` degrees of freedom) follow:
 
 $$
-F_1 = \frac{2 \cdot \mathrm{Precision} \cdot \mathrm{Recall}}{\mathrm{Precision} + \mathrm{Recall}}, \qquad s = \sqrt{\frac{1}{N - 1} \sum_{i=1}^{N} (x_i - \bar{x})^2}
+F_1 = \frac{2 \cdot \mathrm{Precision} \cdot \mathrm{Recall}}{\mathrm{Precision} + \mathrm{Recall}}, \qquad \mathrm{RMSE} = \sqrt{\frac{1}{M} \sum_{i=1}^{M} d_i^2}, \qquad s = \sqrt{\frac{1}{N - 1} \sum_{i=1}^{N} (x_i - \bar{x})^2}
 $$
+
+---
+
+## Scientific Reproducibility & Provenance
+
+- **Leakage-Free Calibration**: Step 1 grid search and 2D `c*` calibration run exclusively over available `train`/`val` splits (`evaluate_combined_splits`), evaluating each split independently before summing micro `TP`/`FP`/`FN`. Missing split prediction files are never miscounted as all-false-negative splits.
+- **Deterministic Evaluation**: Greedy assignments, cluster numbering (`_c0001`), GT projection order, and multi-tile sorts use deterministic total-order sort keys so repeated runs are bit-identical.
+- **Fail-Fast Domain Checks**: `RayClusterConfig` validates positive metric radii, valid `[0, 1]` confidence bounds, and `(0, 1]` IoU bounds immediately at load time before committing compute.
+- **Complete Run Provenance**: Every `metrics.json` archives `raycluster_version`, UTC ISO timestamp (`timestamp_utc`), exact hyperparameter grids (`hyperparameter_grids`), EPSG frame metadata, and per-split mesh/view miss counts (`raycast_telemetry`).
 
 ---
 
 ## Installation & Configuration
 
-`RayCluster` manages its environment via [`pixi`](https://pixi.sh/) with `conda-forge` binaries (`open3d`, `gdal`, `libgdal-core`, `pyproj`, `shapely`, `scikit-learn`, `scipy`, `matplotlib-base`, `typer`, `rich`). On Windows, `opencv` is intentionally omitted to avoid Qt/GDAL DLL conflicts; raster masks are polygonized cleanly via `gdal.Polygonize`.
+`RayCluster` manages its environment via [`pixi`](https://pixi.sh/) with `conda-forge` binaries (`open3d`, `gdal`, `libgdal-core`, `pyproj`, `shapely`, `scikit-learn`, `matplotlib-base`, `typer`, `rich`). On Windows, `opencv` is intentionally omitted to avoid Qt/GDAL DLL conflicts; raster masks are polygonized cleanly via `gdal.Polygonize`.
 
 ```powershell
 git clone <your-raycluster-url> RayCluster
@@ -85,7 +94,7 @@ Create optional `.env` and/or `config.yaml` files from the committed templates (
 | :--- | :--- | :--- |
 | **ODM Project (`--odm-dir`)** | `opensfm/reconstruction.json` (or `reconstruction.json`, `sparse/0/reconstruction.json`), `odm_meshing/odm_mesh.ply` (or `odm_25dmesh.ply`), `odm_orthophoto/odm_orthophoto.tif`, `odm_georeferencing/coords.txt` / `proj.txt` | Supports individual overrides via `--mesh-path`, `--reconstruction-path`, `--ortho-path`, `--images-dir`. |
 | **`RayLabel` Dataset (`--dataset-dir`)** | **COCO** (`annotations/instances_*.json`), **YOLO** (`labels/*/*.txt` + `data.yaml`), **Labelme** (`images/*/*.json` with `polygon`, `rectangle`, base64 `mask`), `footprints.geojson` (`object_3d`), `export_summary.json`, `slice_metadata.json` | Preserves canonical `data.yaml` class IDs; maps COCO integer `image_id` -> `file_name`; groups multi-tile unlinked GT boxes with `DBSCAN(gt_cluster_eps_m, min_samples=1)` unless `link_id` or `footprints.geojson` provides 3D IDs. |
-| **Offline Predictions (`--preds-dir`)** | **COCO JSON** results array `[{"image_id", "category_id", "bbox", "score"}]` or dict; **YOLO `.txt`** (`4`-col bbox, `5`-col bbox+conf, `8`/`9`-col OBB polygon, `>=6` seg polygon); **Labelme `.json`**; **CSV** | Accepts split-scoped folders (`labels/{train,val,test}`, `predictions_{split}.json`), explicit `--pred-train`/`--pred-val`/`--pred-test`, OR **flat shared dirs/files** (`preds_dir/*.txt`, `preds_dir/labels/*.txt`, `preds_dir/predictions.json`) automatically filtered per split without leakage. Auto-detects `0`- vs `1`-based COCO `category_id`. |
+| **Offline Predictions (`--preds-dir`)** | **COCO JSON** results array `[{"image_id", "category_id", "bbox", "score"}]` or dict; **YOLO `.txt`** (`4`-col bbox, `5`-col bbox+conf, `8`/`9`-col OBB polygon, `>=6` seg polygon); **Labelme `.json`**; **CSV** (`class_name`/`class`/`label`, `tile_filename`/`filename`) | Accepts split-scoped folders (`labels/{train,val,test}`, `predictions_{split}.json`), explicit `--pred-train`/`--pred-val`/`--pred-test`, OR **flat shared dirs/files** (`preds_dir/*.txt`, `preds_dir/labels/*.txt`, `preds_dir/predictions.json`) automatically filtered per split without leakage. Auto-detects `0`- vs `1`-based COCO `category_id`. |
 | **External GNSS GT (`--gt-geojson`)** | GeoJSON `Point` or `Polygon` features (WGS84 lon/lat or projected UTM meters) | Automatically converts WGS84 into project UTM, attaches matching tile raycasts, and projects missed `FN` points onto overlapping native tiles for snippets. |
 
 ---
@@ -161,18 +170,18 @@ pixi run raycluster compare `
 
 ```text
 results/
-├── metrics.json                              # Complete Step 1 calibration + Step 2 2D & 3D telemetry
+├── metrics.json                              # Provenance, Step 1 calibration, Step 2 2D/3D telemetry & RMSE
 ├── grid_search_results.csv                   # Full (min_samples, eps_m, conf) train+val grid table
-├── per_class_metrics.csv                     # Side-by-side 2D AP/F1 vs 3D Precision/Recall/F1/Error per class
+├── per_class_metrics.csv                     # Side-by-side 2D AP/F1 vs 3D P/R/F1/Mean/RMSE per class
 ├── exports/
 │   ├── test_clusters_points.geojson          # WGS84 Point layer (TP/FP predictions + TP/FN GT) for QGIS
 │   ├── test_clusters_polygons.geojson        # WGS84 footprint Polygon layer for QGIS
 │   ├── test_cluster_coordinates.csv          # Tabular UTM Easting/Northing + WGS84 Lon/Lat coordinate list
 │   └── detection_density_heatmap.tif         # Georeferenced Int32 GeoTIFF overlap count raster
 ├── plots/
-│   ├── 01_2d_vs_3d_comparison.png            # 2D (c*, std) vs 3D (Opt, 2D-c*, Std) bars + AP/error summary
+│   ├── 01_2d_vs_3d_comparison.png            # 2D (c*, std) vs 3D (Opt, 2D-c*, Std) bars + AP/RMSE summary
 │   ├── 02_grid_search_heatmaps.png           # (eps x conf) F1 per min_samples + (eps x match_threshold)
-│   ├── 03_sensitivity_and_elbow.png          # Unsupervised k-NN elbow + eps & match-threshold sensitivity
+│   ├── 03_sensitivity_and_elbow.png          # (m - 1)-NN elbow + eps & match-threshold sensitivity curves
 │   └── 04_f1_and_pr_curves.png               # 2D vs 3D (ms 1..3) F1-vs-Confidence & PR operating curves
 ├── maps/
 │   ├── 05_test_cluster_map.png               # Full orthophoto UTM map with TP/FP/FN polygons, IDs, scale bar

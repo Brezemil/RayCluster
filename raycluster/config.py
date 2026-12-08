@@ -92,6 +92,42 @@ class RayClusterConfig:
     heatmap_pixel_size_m: float = 0.5
     model_name: str = "model"
 
+    def __post_init__(self) -> None:
+        if self.gt_cluster_eps_m <= 0.0:
+            raise ValueError(f"gt_cluster_eps_m must be > 0, got {self.gt_cluster_eps_m}")
+        if self.snippet_margin_m <= 0.0:
+            raise ValueError(f"snippet_margin_m must be > 0, got {self.snippet_margin_m}")
+        if self.heatmap_pixel_size_m <= 0.0:
+            raise ValueError(f"heatmap_pixel_size_m must be > 0, got {self.heatmap_pixel_size_m}")
+        if not self.min_samples or any(m < 1 for m in self.min_samples):
+            raise ValueError(f"min_samples must contain integers >= 1, got {self.min_samples}")
+        if not self.eps_grid or any(e <= 0.0 for e in self.eps_grid):
+            raise ValueError(f"eps_grid must contain values > 0, got {self.eps_grid}")
+        if not self.conf_grid or any(not (0.0 <= c <= 1.0) for c in self.conf_grid):
+            raise ValueError(f"conf_grid values must lie in [0, 1], got {self.conf_grid}")
+        if not (0.0 <= self.std_conf <= 1.0):
+            raise ValueError(f"std_conf must lie in [0, 1], got {self.std_conf}")
+        if self.match_mode == "iou":
+            if not (0.0 < self.match_threshold <= 1.0):
+                raise ValueError(
+                    f"match_mode='iou' requires match_threshold in (0, 1], got {self.match_threshold}"
+                )
+            if not self.match_threshold_grid or any(
+                not (0.0 < m <= 1.0) for m in self.match_threshold_grid
+            ):
+                raise ValueError(
+                    f"match_mode='iou' requires match_threshold_grid values in (0, 1], got {self.match_threshold_grid}"
+                )
+        else:
+            if self.match_threshold <= 0.0:
+                raise ValueError(
+                    f"match_mode='distance' requires match_threshold > 0, got {self.match_threshold}"
+                )
+            if not self.match_threshold_grid or any(m <= 0.0 for m in self.match_threshold_grid):
+                raise ValueError(
+                    f"match_mode='distance' requires match_threshold_grid values > 0, got {self.match_threshold_grid}"
+                )
+
 
 def load_config(
     config_path: Path | None = None,

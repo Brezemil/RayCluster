@@ -78,6 +78,7 @@ def test_load_all_prediction_formats(
         yolo_seg=yolo_seg,
     )
     ds = load_raylabel_dataset(bundle.dataset_dir)
+    seen_classes: set[str] = set()
     for sp in ("train", "val", "test"):
         dets = load_split_predictions(
             preds_dir,
@@ -87,11 +88,13 @@ def test_load_all_prediction_formats(
             pred_format="auto",
         )
         assert len(dets) >= 4
+        seen_classes.update(d.class_name for d in dets)
         assert any(d.confidence < 0.25 for d in dets)
         assert any(d.confidence > 0.70 for d in dets)
         # Verify COCO integer image_id resolves back to exact tile filename!
         for d in dets:
             assert d.tile_filename in ds.splits[sp].tile_origins
+    assert seen_classes == {"mound", "hole"}
 
 
 def test_load_external_gt_geojson_wgs84_and_utm(tmp_path: Path) -> None:

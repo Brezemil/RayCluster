@@ -6,7 +6,6 @@ import numpy as np
 from numpy.typing import NDArray
 
 Float64Array = NDArray[np.float64]
-Float32Array = NDArray[np.float32]
 Int64Array = NDArray[np.int64]
 Int32Array = NDArray[np.int32]
 BoolMask = NDArray[np.bool_]

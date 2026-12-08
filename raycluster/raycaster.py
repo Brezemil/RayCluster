@@ -15,7 +15,7 @@ from raycluster._typed.odm import ProjectFrame
 from raycluster._typed.shapes import repair_ring, ring_area, union_footprints
 from raycluster.camera import View
 from raycluster.config import RaycastMode
-from raycluster.geometry import densify_ring, points_in_ring
+from raycluster.geometry import densify_ring, diamond_ring, points_in_ring
 from raycluster.io import DatasetSplitData, Detection2D, ExternalGT3D, TileOrigin
 from raycluster.types import BoolMask, Float64Array, Points2D, Points3D, as_points2d, as_points3d
 
@@ -49,20 +49,6 @@ class GTCluster3D:
     member_raycasts: tuple[RaycastedDetection, ...] = ()
 
 
-def _fallback_diamond(cx: float, cy: float, radius_m: float = 0.25) -> Points2D:
-    return as_points2d(
-        np.array(
-            [
-                [cx - radius_m, cy],
-                [cx, cy - radius_m],
-                [cx + radius_m, cy],
-                [cx, cy + radius_m],
-            ],
-            dtype=np.float64,
-        )
-    )
-
-
 def _largest_repaired_footprint(pts_xy_utm: Points2D, cx: float, cy: float) -> Points2D:
     clean = as_points2d(pts_xy_utm)
     if len(clean) >= 3:
@@ -71,7 +57,7 @@ def _largest_repaired_footprint(pts_xy_utm: Points2D, cx: float, cy: float) -> P
             best = max(repaired, key=ring_area)
             if ring_area(best) > 1e-6:
                 return best
-    return _fallback_diamond(cx, cy, radius_m=0.25)
+    return diamond_ring(cx, cy, radius_m=0.25)
 
 
 def _sample_interior_grid(ring_cam: Points2D) -> Points2D:
@@ -201,7 +187,7 @@ class TileRaycaster:
             footprint_utm = _largest_repaired_footprint(corner_hits_utm[:, :2], cx, cy)
             ray_hits_utm = corner_hits_utm
         else:
-            footprint_utm = _fallback_diamond(cx, cy, radius_m=0.25)
+            footprint_utm = diamond_ring(cx, cy, radius_m=0.25)
             ray_hits_utm = as_points3d(cent_utm[None, :])
 
         cam_mn = np.min(ring_cam, axis=0)
@@ -454,7 +440,7 @@ def _external_to_gt_cluster(
         radius_m=max(ext.radius_m, 0.25),
         footprint_utm=utm_poly
         if utm_poly is not None
-        else _fallback_diamond(utm_cent[0], utm_cent[1], radius_m=max(ext.radius_m * 0.5, 0.25)),
+        else diamond_ring(utm_cent[0], utm_cent[1], radius_m=max(ext.radius_m * 0.5, 0.25)),
         member_raycasts=members,
     )
 
@@ -483,7 +469,8 @@ def project_gt_point_to_split_tiles(
 
     pt_local = as_points3d(np.array([[lx, ly, lz]], dtype=np.float64))
     hits: dict[str, tuple[str, float, float]] = {}
-    for origin in split_data.tile_origins.values():
+    for key in sorted(split_data.tile_origins):
+        origin = split_data.tile_origins[key]
         if origin.tile_filename in hits:
             continue
         resolved = raycaster.resolve_view(origin.source_image)

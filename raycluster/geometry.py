@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 
-from raycluster.types import BoolMask, Points2D, as_points2d
+from raycluster.types import BoolMask, Float64Array, Points2D, as_points2d
 
 
 def densify_ring(ring: Points2D, step_px: float = 10.0) -> Points2D:
@@ -60,3 +60,30 @@ def shoelace_area(ring: Points2D) -> float:
     x = pts[:, 0]
     y = pts[:, 1]
     return float(0.5 * abs(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))))
+
+
+def pairwise_distances_2d(pts_a: Points2D, pts_b: Points2D) -> Float64Array:
+    """Compute pairwise Euclidean distance matrix between ``(M, 2)`` and ``(N, 2)`` point sets."""
+    a = as_points2d(pts_a)
+    b = as_points2d(pts_b)
+    if len(a) == 0 or len(b) == 0:
+        return np.zeros((len(a), len(b)), dtype=np.float64)
+    return np.ascontiguousarray(
+        np.hypot(a[:, None, 0] - b[None, :, 0], a[:, None, 1] - b[None, :, 1]),
+        dtype=np.float64,
+    )
+
+
+def diamond_ring(cx: float, cy: float, radius_m: float = 0.25) -> Points2D:
+    """Construct a minimal 4-vertex fallback diamond polygon centered at ``(cx, cy)``."""
+    return as_points2d(
+        np.array(
+            [
+                [cx - radius_m, cy],
+                [cx, cy - radius_m],
+                [cx + radius_m, cy],
+                [cx, cy + radius_m],
+            ],
+            dtype=np.float64,
+        )
+    )

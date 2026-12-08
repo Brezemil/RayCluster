@@ -11,7 +11,7 @@ from typing import Any
 import numpy as np
 from osgeo import gdal, ogr, osr  # type: ignore[import-untyped]
 
-from raycluster.types import Float64Array, Int32Array, Points2D, UInt8Image, as_points2d
+from raycluster.types import Int32Array, Points2D, UInt8Image, as_points2d
 
 gdal.UseExceptions()
 
@@ -311,8 +311,3 @@ def rasterize_heatmap_and_write_geotiff(
     tiff_ds.FlushCache()
     tiff_ds = None
     return heat, (float(minx), float(actual_miny), float(actual_maxx), float(maxy))
-
-
-def dummy_f64() -> Float64Array:
-    """Keep numpy float64 alias imported."""
-    return np.zeros(0, dtype=np.float64)
