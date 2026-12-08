@@ -136,6 +136,8 @@ def resolve_odm_paths(
         res_rec = base / "reconstruction.json"
     elif (base / "sparse" / "0" / "reconstruction.json").is_file():
         res_rec = base / "sparse" / "0" / "reconstruction.json"
+    elif (base / "0" / "reconstruction.json").is_file():
+        res_rec = base / "0" / "reconstruction.json"
     else:
         res_rec = base / "opensfm" / "reconstruction.json"
 
@@ -471,6 +473,63 @@ def load_reconstruction(path: Path, ortho_path: Path | None = None) -> LoadedRec
     )
 
 
+def _camera_dict_and_key(intr: Intrinsics) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    """Serialize intrinsics into OpenSfM camera JSON and a deterministic deduplication key."""
+    w, h = int(intr.width), int(intr.height)
+    norm = float(max(w, h))
+    cx = float(getattr(intr, "cx", w * 0.5))
+    cy = float(getattr(intr, "cy", h * 0.5))
+    fx = float(getattr(intr, "fx", norm))
+    fy = float(getattr(intr, "fy", norm))
+    common: dict[str, Any] = {
+        "width": w,
+        "height": h,
+        "focal_x": fx / norm,
+        "focal_y": fy / norm,
+        "c_x": (cx - w * 0.5) / norm,
+        "c_y": (cy - h * 0.5) / norm,
+    }
+    if isinstance(intr, OpenCVIntrinsics):
+        cam_d: dict[str, Any] = {
+            "projection_type": "brown",
+            **common,
+            "k1": float(intr.k1),
+            "k2": float(intr.k2),
+            "k3": float(intr.k3),
+            "p1": float(intr.p1),
+            "p2": float(intr.p2),
+        }
+    elif isinstance(intr, SimpleRadialIntrinsics):
+        cam_d = {
+            "projection_type": "simple_radial",
+            "focal": fx / norm,
+            **common,
+            "k1": float(intr.k1),
+            "k2": 0.0,
+        }
+    elif isinstance(intr, FisheyeIntrinsics):
+        cam_d = {
+            "projection_type": "fisheye",
+            **common,
+            "k1": float(intr.k1),
+            "k2": float(intr.k2),
+        }
+    else:
+        cam_d = {
+            "projection_type": "perspective",
+            "focal": fx / norm,
+            **common,
+            "k1": 0.0,
+            "k2": 0.0,
+        }
+    key = tuple(
+        sorted(
+            (k, round(float(v), 6) if isinstance(v, (int, float)) else v) for k, v in cam_d.items()
+        )
+    )
+    return key, cam_d
+
+
 def save_synthetic_reconstruction(
     output_dir: Path,
     views: list[View],
@@ -486,63 +545,7 @@ def save_synthetic_reconstruction(
     cameras_out: dict[str, dict[str, Any]] = {}
     cam_id_map: dict[tuple[Any, ...], str] = {}
     for view in views:
-        intr = view.intrinsics
-        w, h = int(intr.width), int(intr.height)
-        norm = float(max(w, h))
-        cx = float(getattr(intr, "cx", w * 0.5))
-        cy = float(getattr(intr, "cy", h * 0.5))
-        fx = float(getattr(intr, "fx", norm))
-        fy = float(getattr(intr, "fy", norm))
-        if isinstance(intr, OpenCVIntrinsics):
-            pt_name = "brown"
-            cam_d = {
-                "projection_type": pt_name,
-                "width": w,
-                "height": h,
-                "focal_x": fx / norm,
-                "focal_y": fy / norm,
-                "c_x": (cx - w * 0.5) / norm,
-                "c_y": (cy - h * 0.5) / norm,
-                "k1": float(intr.k1),
-                "k2": float(intr.k2),
-                "k3": float(intr.k3),
-                "p1": float(intr.p1),
-                "p2": float(intr.p2),
-            }
-        elif isinstance(intr, SimpleRadialIntrinsics):
-            pt_name = "simple_radial"
-            cam_d = {
-                "projection_type": pt_name,
-                "width": w,
-                "height": h,
-                "focal": fx / norm,
-                "focal_x": fx / norm,
-                "focal_y": fy / norm,
-                "c_x": (cx - w * 0.5) / norm,
-                "c_y": (cy - h * 0.5) / norm,
-                "k1": float(intr.k1),
-                "k2": 0.0,
-            }
-        else:
-            pt_name = "perspective"
-            cam_d = {
-                "projection_type": pt_name,
-                "width": w,
-                "height": h,
-                "focal": fx / norm,
-                "focal_x": fx / norm,
-                "focal_y": fy / norm,
-                "c_x": (cx - w * 0.5) / norm,
-                "c_y": (cy - h * 0.5) / norm,
-                "k1": 0.0,
-                "k2": 0.0,
-            }
-        key = tuple(
-            sorted(
-                (k, round(float(v), 6) if isinstance(v, (int, float)) else v)
-                for k, v in cam_d.items()
-            )
-        )
+        key, cam_d = _camera_dict_and_key(view.intrinsics)
         if key not in cam_id_map:
             cid = f"cam_{len(cam_id_map) + 1}"
             cam_id_map[key] = cid
@@ -550,22 +553,8 @@ def save_synthetic_reconstruction(
 
     shots_out: dict[str, dict[str, Any]] = {}
     for view in views:
-        intr = view.intrinsics
-        w, h = int(intr.width), int(intr.height)
-        norm = float(max(w, h))
-        fx = float(getattr(intr, "fx", norm))
-        k1_val = float(getattr(intr, "k1", 0.0))
-        cid = next(iter(cameras_out))
-        for k, cand_cid in cam_id_map.items():
-            d_k = dict(k)
-            if (
-                d_k["width"] == w
-                and d_k["height"] == h
-                and abs(float(d_k["focal_x"]) - fx / norm) < 1e-5
-                and abs(float(d_k.get("k1", 0.0)) - k1_val) < 1e-6
-            ):
-                cid = cand_cid
-                break
+        key, _ = _camera_dict_and_key(view.intrinsics)
+        cid = cam_id_map[key]
         r_vec = rotmat_to_rodrigues(view.R)
         shots_out[view.name] = {
             "camera": cid,

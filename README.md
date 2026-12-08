@@ -11,7 +11,7 @@ In tiled drone photogrammetry workflows, a single physical object frequently spa
 - **Model-Agnostic Offline Ingestion**: Works out of the box with pre-computed outputs from YOLO (`bbox`, `seg`, 8-coord `OBB`), RT-DETR, Lightly / Mask R-CNN, Labelme, or CSV tables — no GPU, PyTorch, or Ultralytics runtime dependencies required.
 - **Full `RayLabel` & ODM Parity**: Directly reads `RayLabel` exports (`COCO`, `YOLO` + `data.yaml`, `Labelme`, `footprints.geojson`, `export_summary.json`) alongside ODM `opensfm/reconstruction.json`, `odm_meshing/odm_mesh.ply`, `odm_orthophoto/odm_orthophoto.tif`, and `odm_georeferencing/coords.txt` / `proj.txt`.
 - **Leakage-Free Two-Stage Calibration**: Jointly grid-searches DBSCAN `(min_samples, eps_m, conf_threshold)` and 2D `c*` strictly on `train + val`, then freezes parameters before evaluating `test`.
-- **Distortion-Aware & Single-Ray Modes**: Supports multi-ray perimeter + interior grid casting with MAD foreground depth filtering (`robust`, default) or fast single center-ray casting (`center`).
+- **Distortion-Aware & Single-Ray Modes**: Supports multi-ray interior core + perimeter casting with `RayLabel`'s one-sided lower-percentile foreground depth cutoff (`robust`, default) or fast single center-ray casting (`center`).
 - **Dual 3D Matching Criteria**: Evaluates `test` clusters against 3D ground truth by either horizontal Euclidean centroid distance (`--match-mode distance`) or 3D footprint Intersection-over-Union (`--match-mode iou`), plus adaptable threshold sensitivity sweeps.
 - **Publication-Ready Visual & GIS Outputs**: Generates comparison charts, grid-search heatmaps, `(m - 1)`-NN elbow plots, PR/F1 curves, orthophoto cluster maps, GDAL GeoTIFF heatmaps, QGIS GeoJSONs, UTM/WGS84 coordinate tables, dual-panel `TP`/`FP`/`FN` snippets, and multi-model `mean +/- std` comparisons.
 
@@ -22,7 +22,7 @@ In tiled drone photogrammetry workflows, a single physical object frequently spa
 ```mermaid
 flowchart LR
     A["Step 0: Inputs<br/>ODM Project + RayLabel Dataset<br/>+ Offline Model Predictions"] --> B["Tile-to-Camera Mapping<br/>(TileOrigin x0,y0 + Intrinsics)"]
-    B --> C["Open3D Embree Raycaster<br/>(Robust MAD Median or Center)"]
+    B --> C["Open3D Embree Raycaster<br/>(RayLabel Depth Cutoff or Center)"]
     C --> D["Step 1: Train+Val Calibration<br/>(Grid Search ms 1..3 x eps x conf,<br/>2D c* Calibration, k-NN Elbow)"]
     D --> E["Step 2: Frozen Test Evaluation<br/>(2D AP/mAP vs 3D Opt / 2D-c* / Std,<br/>Distance or 3D IoU Matching)"]
     E --> F["Step 3: Plots, GIS & Snippets<br/>(QGIS GeoJSON, CSV, GeoTIFF,<br/>01..06 Visuals, TP/FP/FN Crops)"]
@@ -32,15 +32,19 @@ flowchart LR
 
 ## Mathematical Formulation
 
-### 1. Tile-to-Camera Back-Projection
+### 1. Tile-to-Camera Back-Projection & `RayLabel` Foreground Depth Filter
 
-Each cropped slice coordinate `(u_tile, v_tile)` with crop origin `(x0, y0)` maps to continuous full-frame parent ODM camera pixels:
+Each cropped slice coordinate `(u_tile, v_tile)` with crop origin `(x0, y0)` translates at 1:1 pixel scale to continuous full-frame parent ODM camera pixels (matching `RayLabel`'s `shiftback` and right/bottom-padded `pad` exports), with canvas scaling applied only when an external detector emits resized coordinates:
 
 $$
-u_{\mathrm{cam}} = x_0 + u_{\mathrm{tile}} \cdot \frac{w_{\mathrm{read}}}{w_{\mathrm{out}}}, \qquad v_{\mathrm{cam}} = y_0 + v_{\mathrm{tile}} \cdot \frac{h_{\mathrm{read}}}{h_{\mathrm{out}}}
+u_{\mathrm{cam}} = x_0 + u_{\mathrm{tile}} \cdot s_x, \qquad v_{\mathrm{cam}} = y_0 + v_{\mathrm{tile}} \cdot s_y
 $$
 
-Using the parent view's calibrated lens distortion model (`perspective`, `simple_radial`, `brown`, or `fisheye`) and pose `(R, t)`, `TileRaycaster` traces rays against an origin-centered Embree triangle mesh. In `robust` mode, outliers behind foreground relief are filtered via Median Absolute Deviation (`MAD`) around the median ray depth before aggregating the median 3D centroid and repairing/unioning projected UTM polygons.
+Using the parent view's calibrated lens distortion model (`perspective`, `simple_radial`, `brown`, or `fisheye`) and pose `(R, t)`, `TileRaycaster` traces rays against an origin-centered Embree triangle mesh. In `robust` mode (matching `RayLabel`), a 5x5 inset interior core is sampled alongside a 10 px-step perimeter ring; when at least 3 interior rays hit the mesh, a one-sided foreground depth cutoff rejects background terrain spillover while keeping elevated foreground hits:
+
+$$
+\sigma_t = \max\!\left(0.25,\; 1.4826 \cdot \mathrm{MAD}(t_{\mathrm{int}} \le P_{60}),\; 0.02 \cdot P_{25}(t_{\mathrm{int}})\right), \qquad t_{\mathrm{cutoff}} = P_{60}(t_{\mathrm{int}}) + 2.5\,\sigma_t
+$$
 
 ### 2. Per-Class Spatial Clustering, Kneedle Knee & Assignment
 
@@ -92,7 +96,7 @@ Create optional `.env` and/or `config.yaml` files from the committed templates (
 
 | Input Category | Supported Formats & Layouts | Notes & Auto-Detection |
 | :--- | :--- | :--- |
-| **ODM Project (`--odm-dir`)** | `opensfm/reconstruction.json` (or `reconstruction.json`, `sparse/0/reconstruction.json`), `odm_meshing/odm_mesh.ply` (or `odm_25dmesh.ply`), `odm_orthophoto/odm_orthophoto.tif`, `odm_georeferencing/coords.txt` / `proj.txt` | Supports individual overrides via `--mesh-path`, `--reconstruction-path`, `--ortho-path`, `--images-dir`. |
+| **ODM Project (`--odm-dir`)** | `opensfm/reconstruction.json` (or `reconstruction.json`, `sparse/0/reconstruction.json`, `0/reconstruction.json`), `odm_meshing/odm_mesh.ply` (or `odm_25dmesh.ply`), `odm_orthophoto/odm_orthophoto.tif`, `odm_georeferencing/coords.txt` / `proj.txt` | Supports individual overrides via `--mesh-path`, `--reconstruction-path`, `--ortho-path`, `--images-dir`. |
 | **`RayLabel` Dataset (`--dataset-dir`)** | **COCO** (`annotations/instances_*.json`), **YOLO** (`labels/*/*.txt` + `data.yaml`), **Labelme** (`images/*/*.json` with `polygon`, `rectangle`, base64 `mask`), `footprints.geojson` (`object_3d`), `export_summary.json`, `slice_metadata.json` | Preserves canonical `data.yaml` class IDs; maps COCO integer `image_id` -> `file_name`; groups multi-tile unlinked GT boxes with `DBSCAN(gt_cluster_eps_m, min_samples=1)` unless `link_id` or `footprints.geojson` provides 3D IDs. |
 | **Offline Predictions (`--preds-dir`)** | **COCO JSON** results array `[{"image_id", "category_id", "bbox", "score"}]` or dict; **YOLO `.txt`** (`4`-col bbox, `5`-col bbox+conf, `8`/`9`-col OBB polygon, `>=6` seg polygon); **Labelme `.json`**; **CSV** (`class_name`/`class`/`label`, `tile_filename`/`filename`) | Accepts split-scoped folders (`labels/{train,val,test}`, `predictions_{split}.json`), explicit `--pred-train`/`--pred-val`/`--pred-test`, OR **flat shared dirs/files** (`preds_dir/*.txt`, `preds_dir/labels/*.txt`, `preds_dir/predictions.json`) automatically filtered per split without leakage. Auto-detects `0`- vs `1`-based COCO `category_id`. |
 | **External GNSS GT (`--gt-geojson`)** | GeoJSON `Point` or `Polygon` features (WGS84 lon/lat or projected UTM meters) | Automatically converts WGS84 into project UTM, attaches matching tile raycasts, and projects missed `FN` points onto overlapping native tiles for snippets. |
@@ -137,7 +141,7 @@ pixi run raycluster evaluate `
 | `--gt-geojson` | `None` | External field GNSS Point/Polygon GeoJSON override |
 | `--gt-format` | `auto` | Force GT parser: `auto`, `coco`, `yolo`, `labelme` |
 | `--pred-format` | `auto` | Force prediction parser: `auto`, `coco`, `yolo`, `labelme`, `csv` |
-| `--raycast-mode` | `robust` | `robust` (multi-ray MAD median) or `center` (single center ray) |
+| `--raycast-mode` | `robust` | `robust` (multi-ray `RayLabel` foreground cutoff) or `center` (single center ray) |
 | `--match-mode` | `distance` | 3D assignment mode: `distance` (meters) or `iou` (3D footprint IoU) |
 | `--match-threshold` | `2.5` (`distance`) / `0.3` (`iou`) | Primary 3D match threshold |
 | `--gt-cluster-eps` | `1.5` | DBSCAN radius (m) grouping unlinked 2D GT detections into 3D objects |

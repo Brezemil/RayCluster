@@ -61,34 +61,64 @@ def _largest_repaired_footprint(pts_xy_utm: Points2D, cx: float, cy: float) -> P
 
 
 def _sample_interior_grid(ring_cam: Points2D) -> Points2D:
+    """Sample inset 5x5 interior grid plus centroid, matching RayLabel's core sampling."""
     mn = np.min(ring_cam, axis=0)
     mx = np.max(ring_cam, axis=0)
-    w = max(float(mx[0] - mn[0]), 1.0)
-    h = max(float(mx[1] - mn[1]), 1.0)
-    nx = max(2, min(7, int(w / 18.0) + 2))
-    ny = max(2, min(7, int(h / 18.0) + 2))
-    xs = np.linspace(float(mn[0]), float(mx[0]), nx, dtype=np.float64)
-    ys = np.linspace(float(mn[1]), float(mx[1]), ny, dtype=np.float64)
-    gx, gy = np.meshgrid(xs, ys)
+    du = float(mx[0] - mn[0])
+    dv = float(mx[1] - mn[1])
+    us = np.linspace(float(mn[0]) + 0.15 * du, float(mx[0]) - 0.15 * du, 5, dtype=np.float64)
+    vs = np.linspace(float(mn[1]) + 0.15 * dv, float(mx[1]) - 0.15 * dv, 5, dtype=np.float64)
+    gx, gy = np.meshgrid(us, vs)
     cand = as_points2d(np.column_stack([gx.ravel(), gy.ravel()]))
     inside = points_in_ring(cand, ring_cam)
-    return cand[inside]
+    interior = cand[inside]
+
+    if len(interior) < 3:
+        us_full = np.linspace(float(mn[0]), float(mx[0]), 5, dtype=np.float64)
+        vs_full = np.linspace(float(mn[1]), float(mx[1]), 5, dtype=np.float64)
+        gxf, gyf = np.meshgrid(us_full, vs_full)
+        cand_full = as_points2d(np.column_stack([gxf.ravel(), gyf.ravel()]))
+        interior = cand_full[points_in_ring(cand_full, ring_cam)]
+
+    c_uv = as_points2d(np.mean(ring_cam, axis=0, keepdims=True))
+    if len(interior) < 3 or bool(points_in_ring(c_uv, ring_cam)[0]):
+        return as_points2d(np.vstack([interior, c_uv]))
+    return interior
 
 
-def _mad_foreground_mask(
-    depths: Float64Array, min_tol_m: float = 2.0, n_sigma: float = 3.0
-) -> BoolMask:
+def _foreground_depth_cutoff(t_ref: Float64Array) -> float:
+    """Compute RayLabel's lower-percentile one-sided foreground depth cutoff."""
+    t_fg = float(np.percentile(t_ref, 25.0))
+    p60 = float(np.percentile(t_ref, 60.0))
+    t_low = t_ref[t_ref <= p60]
+    if len(t_low) == 0:
+        t_low = t_ref
+    med_low = float(np.median(t_low))
+    mad = float(np.median(np.abs(t_low - med_low)))
+    sigma_t = max(0.25, 1.4826 * mad, 0.02 * t_fg)
+    return p60 + 2.5 * sigma_t
+
+
+def _foreground_inlier_mask(depths: Float64Array, n_interior: int) -> BoolMask:
+    """Filter background spillover using RayLabel's interior-anchored upper depth cutoff."""
     valid: BoolMask = np.asarray(np.isfinite(depths) & (depths > 0.0), dtype=np.bool_)
-    n_valid = int(np.count_nonzero(valid))
-    if n_valid < 5:
-        return valid
-    d_ok = depths[valid]
-    med = float(np.median(d_ok))
-    mad = float(np.median(np.abs(d_ok - med)))
-    tol = max(1.4826 * mad * n_sigma, min_tol_m)
-    filtered: BoolMask = np.asarray(valid & (np.abs(depths - med) <= tol), dtype=np.bool_)
-    if int(np.count_nonzero(filtered)) >= 3:
-        return filtered
+    int_hit = valid[:n_interior]
+    perim_hit = valid[n_interior:]
+
+    if int(np.count_nonzero(int_hit)) >= 3:
+        cutoff = _foreground_depth_cutoff(depths[:n_interior][int_hit])
+        fg_mask: BoolMask = np.asarray(valid & (depths <= cutoff), dtype=np.bool_)
+        if bool(np.any(fg_mask)):
+            return fg_mask
+        out: BoolMask = np.zeros_like(valid)
+        out[:n_interior] = int_hit
+        return out
+
+    if int(np.count_nonzero(perim_hit)) >= 3:
+        cutoff = _foreground_depth_cutoff(depths[n_interior:][perim_hit])
+        fg_mask_p: BoolMask = np.asarray(valid & (depths <= cutoff), dtype=np.bool_)
+        if bool(np.any(fg_mask_p)):
+            return fg_mask_p
     return valid
 
 
@@ -136,11 +166,29 @@ class TileRaycaster:
         return None
 
     @staticmethod
-    def tile_to_cam_px(pts_tile: Points2D, origin: TileOrigin) -> Points2D:
-        """Map tile-local pixel coordinates to full parent ODM camera coordinates."""
+    def tile_to_cam_px(
+        pts_tile: Points2D,
+        origin: TileOrigin,
+        *,
+        det_size: tuple[int, int] | None = None,
+    ) -> Points2D:
+        """Map tile-local pixel coordinates to full parent ODM camera coordinates.
+
+        RayLabel pads edge tiles (`read_w < out_w`) with black right/bottom pixels at 1:1
+        pixel scale (`u_cam = x0 + u_tile`). Scaling only applies if a detector emitted
+        coordinates at a resized canvas `det_size != (out_w, out_h)`.
+        """
         pts = as_points2d(pts_tile)
-        sx = float(origin.read_w) / float(max(1, origin.out_w))
-        sy = float(origin.read_h) / float(max(1, origin.out_h))
+        sx = (
+            float(origin.out_w) / float(max(1, det_size[0]))
+            if (det_size is not None and det_size[0] > 0 and origin.out_w > 0)
+            else 1.0
+        )
+        sy = (
+            float(origin.out_h) / float(max(1, det_size[1]))
+            if (det_size is not None and det_size[1] > 0 and origin.out_h > 0)
+            else 1.0
+        )
         out = np.empty_like(pts, dtype=np.float64)
         out[:, 0] = float(origin.x0) + pts[:, 0] * sx
         out[:, 1] = float(origin.y0) + pts[:, 1] * sy
@@ -162,7 +210,11 @@ class TileRaycaster:
         corners_tile = as_points2d(
             np.array([[bx0, by0], [bx1, by0], [bx1, by1], [bx0, by1]], dtype=np.float64)
         )
-        pts_cam = self.tile_to_cam_px(np.vstack([center_tile, corners_tile]), origin)
+        pts_cam = self.tile_to_cam_px(
+            np.vstack([center_tile, corners_tile]),
+            origin,
+            det_size=(det.tile_width, det.tile_height),
+        )
         origins, dirs = view.pixel_rays(pts_cam)
         depths = self.scene.cast_rays(origins, dirs)
 
@@ -212,20 +264,17 @@ class TileRaycaster:
         ring_cam: Points2D,
         split: str,
     ) -> RaycastedDetection | None:
-        perim = np.max(np.max(ring_cam, axis=0) - np.min(ring_cam, axis=0))
-        step = max(4.0, float(perim) / 24.0)
-        border_cam = densify_ring(ring_cam, step_px=step)
-        if len(border_cam) > 128:
-            idx = np.linspace(0, len(border_cam) - 1, 128, dtype=np.int64)
-            border_cam = border_cam[idx]
         interior_cam = _sample_interior_grid(ring_cam)
-        centroid_cam = np.mean(ring_cam, axis=0, keepdims=True)
-        n_border = len(border_cam)
+        n_int = len(interior_cam)
+        perim_cam = densify_ring(ring_cam, step_px=10.0)
+        if len(perim_cam) > 128:
+            idx = np.linspace(0, len(perim_cam) - 1, 128, dtype=np.int64)
+            perim_cam = perim_cam[idx]
 
-        all_cam = as_points2d(np.vstack([border_cam, interior_cam, centroid_cam]))
+        all_cam = as_points2d(np.vstack([interior_cam, perim_cam]))
         origins, dirs = view.pixel_rays(all_cam)
         depths = self.scene.cast_rays(origins, dirs)
-        fg_mask = _mad_foreground_mask(depths)
+        fg_mask = _foreground_inlier_mask(depths, n_int)
         if not bool(np.any(fg_mask)):
             return None
 
@@ -235,14 +284,13 @@ class TileRaycaster:
         cy = float(np.median(hits_utm[:, 1]))
         cz = float(np.median(hits_utm[:, 2]))
 
-        border_fg = fg_mask[:n_border]
-        if int(np.count_nonzero(border_fg)) >= 3:
-            b_local = (
-                origins[:n_border][border_fg]
-                + dirs[:n_border][border_fg] * depths[:n_border][border_fg, None]
+        perim_fg = fg_mask[n_int:]
+        if int(np.count_nonzero(perim_fg)) >= 3:
+            p_local = (
+                origins[n_int:][perim_fg] + dirs[n_int:][perim_fg] * depths[n_int:][perim_fg, None]
             )
-            b_utm = self.project_frame.to_utm_xyz(as_points3d(b_local))
-            footprint_utm = _largest_repaired_footprint(b_utm[:, :2], cx, cy)
+            p_utm = self.project_frame.to_utm_xyz(as_points3d(p_local))
+            footprint_utm = _largest_repaired_footprint(p_utm[:, :2], cx, cy)
         else:
             footprint_utm = _largest_repaired_footprint(hits_utm[:, :2], cx, cy)
 
@@ -274,7 +322,11 @@ class TileRaycaster:
         if resolved is None:
             return None
         view_name, view = resolved
-        ring_cam = self.tile_to_cam_px(det.ring_tile_px, origin)
+        ring_cam = self.tile_to_cam_px(
+            det.ring_tile_px,
+            origin,
+            det_size=(det.tile_width, det.tile_height),
+        )
         if len(ring_cam) < 3:
             return None
         if mode == "center":
@@ -468,10 +520,12 @@ def project_gt_point_to_split_tiles(
             lz = top_z - float(depths[0])
 
     pt_local = as_points3d(np.array([[lx, ly, lz]], dtype=np.float64))
-    hits: dict[str, tuple[str, float, float]] = {}
+    unoccluded_hits: dict[str, tuple[str, float, float]] = {}
+    all_geom_hits: dict[str, tuple[str, float, float]] = {}
+    scene_diag = raycaster.scene.diagonal
     for key in sorted(split_data.tile_origins):
         origin = split_data.tile_origins[key]
-        if origin.tile_filename in hits:
+        if origin.tile_filename in all_geom_hits:
             continue
         resolved = raycaster.resolve_view(origin.source_image)
         if resolved is None:
@@ -480,13 +534,30 @@ def project_gt_point_to_split_tiles(
         uv_cam, valid = view.project(pt_local)
         if not bool(valid[0]):
             continue
-        sx = float(origin.read_w) / float(max(1, origin.out_w))
-        sy = float(origin.read_h) / float(max(1, origin.out_h))
-        u_tile = (float(uv_cam[0, 0]) - float(origin.x0)) / sx
-        v_tile = (float(uv_cam[0, 1]) - float(origin.y0)) / sy
-        if 0.0 <= u_tile <= float(origin.out_w) and 0.0 <= v_tile <= float(origin.out_h):
-            hits[origin.tile_filename] = (origin.tile_filename, u_tile, v_tile)
-    return [hits[k] for k in sorted(hits)]
+        u_tile = float(uv_cam[0, 0]) - float(origin.x0)
+        v_tile = float(uv_cam[0, 1]) - float(origin.y0)
+        valid_w = float(origin.read_w if origin.read_w > 0 else origin.out_w)
+        valid_h = float(origin.read_h if origin.read_h > 0 else origin.out_h)
+        if not (0.0 <= u_tile <= valid_w and 0.0 <= v_tile <= valid_h):
+            continue
+        entry = (origin.tile_filename, u_tile, v_tile)
+        all_geom_hits[origin.tile_filename] = entry
+
+        vec = pt_local[0] - view.center
+        dist = math.hypot(float(vec[0]), float(vec[1]), float(vec[2]))
+        if dist > 1e-6:
+            direction = as_points3d((vec / dist)[None, :])
+            cam_orig = as_points3d(view.center[None, :])
+            t_rev = float(raycaster.scene.cast_rays(cam_orig, direction)[0])
+            eps_occ = max(1e-3 * scene_diag, 0.25, 2e-3 * dist)
+            unoccluded = (not np.isfinite(t_rev)) or (t_rev <= 0.0) or (t_rev >= dist - eps_occ)
+        else:
+            unoccluded = True
+        if unoccluded:
+            unoccluded_hits[origin.tile_filename] = entry
+
+    chosen = unoccluded_hits if unoccluded_hits else all_geom_hits
+    return [chosen[k] for k in sorted(chosen)]
 
 
 def build_gt_3d_for_splits(

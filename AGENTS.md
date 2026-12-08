@@ -16,7 +16,7 @@ raycluster/
 ├── geometry.py            # Pure-NumPy ring densification, point-in-ring, shoelace, pairwise distances, diamond_ring
 ├── config.py              # CLI > config.yaml > .env > defaults + __post_init__ scientific domain validation
 ├── io.py                  # ODM + RayLabel GT (COCO, YOLO, Labelme, footprints) & offline prediction loaders
-├── raycaster.py           # Tile-to-camera raycasting onto MeshScene (`robust` MAD median vs `center`)
+├── raycaster.py           # Tile-to-camera raycasting onto MeshScene (`RayLabel` p60+2.5*sigma cutoff vs `center`)
 ├── eval2d.py              # 2D slice P/R/F1 sweep, AP@30/40/50/75, mAP@50:95, and c*_2d calibration
 ├── clustering.py          # Per-class UTM DBSCAN, Distance/3D-IoU matching, GeoJSON & CSV exporters
 ├── pipeline.py            # Orchestrator: Step 1 (train+val grid) -> Step 2 (test) -> Step 3 visuals/compare
@@ -46,6 +46,7 @@ raycluster/
    - `pyproj.Transformer` instances in `odm.py` are cached via `functools.lru_cache`; never synthesize lossy `.to_proj4()` strings when `proj.txt` is absent.
    - `GDAL` `load_ortho_backdrop` returns extent `(xmin, xmax, ymin, ymax)` matching Matplotlib `origin="upper"`.
    - `RayClusterConfig.__post_init__` enforces valid metric/probability bounds fail-fast at construction time (`match_threshold`, grids, positive radii).
+   - `RayCluster`'s raycaster maintains `RayLabel` parity: 1:1 offset mapping on black-padded edge tiles (`u_cam = x0 + u_tile`, unless canvas dimensions differ), interior-anchored one-sided lower-percentile foreground depth filtering (`P60 + 2.5 * sigma_t`), and reverse line-of-sight occlusion checking when projecting GNSS points onto split tiles.
 3. **Leakage-Free Split Separation & Provenance**:
    - Hyperparameters (`min_samples`, `eps_m`, `conf_threshold`) and `c*_2d` are fit strictly on `train` / `val` (Step 1) and frozen for `test` (Step 2).
    - Never evaluate a calibration split as "active" when its prediction file does not exist (to avoid synthetic all-FN calibration failure), and always filter flat shared directories (`preds_dir/*.txt`, `preds_dir/predictions.json`) by each split's known tile stems in `io.py`.

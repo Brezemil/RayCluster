@@ -139,3 +139,57 @@ def test_odm_save_and_load_roundtrip(tmp_path: Path) -> None:
     pts = as_points2d(np.array([[10.0, 20.0]], dtype=np.float64))
     utm = loaded.project_frame.to_utm_xy(pts)
     np.testing.assert_allclose(utm, [[450010.0, 5500020.0]], atol=1e-6)
+
+
+def test_odm_multi_camera_fisheye_and_brown_roundtrip(tmp_path: Path) -> None:
+    odm_dir = tmp_path / "odm_multi"
+    r_m, t_v = look_at(
+        np.array([0.0, 0.0, 25.0], dtype=np.float64),
+        np.array([0.0, 0.0, 0.0], dtype=np.float64),
+        np.array([0.0, 1.0, 0.0], dtype=np.float64),
+    )
+    v_fisheye = View(
+        name="fisheye.jpg",
+        R=r_m,
+        t=t_v,
+        intrinsics=FisheyeIntrinsics(
+            width=1000, height=800, fx=600.0, fy=600.0, cx=500.0, cy=400.0, k1=0.05, k2=-0.01
+        ),
+    )
+    v_brown = View(
+        name="brown.jpg",
+        R=r_m,
+        t=t_v,
+        intrinsics=OpenCVIntrinsics(
+            width=1000,
+            height=800,
+            fx=900.0,
+            fy=900.0,
+            cx=500.0,
+            cy=400.0,
+            k1=-0.06,
+            k2=0.01,
+            k3=-0.002,
+            p1=0.0005,
+            p2=-0.0004,
+        ),
+    )
+    rec_path = save_synthetic_reconstruction(
+        odm_dir / "0" / "reconstruction.json",
+        [v_fisheye, v_brown],
+        as_points3d(np.array([[0.0, 0.0, 0.0]], dtype=np.float64)),
+    )
+    paths = resolve_odm_paths(odm_dir)
+    assert paths.reconstruction_path == rec_path.resolve()
+
+    loaded = load_reconstruction(paths.reconstruction_path)
+    assert isinstance(loaded.views["fisheye.jpg"].intrinsics, FisheyeIntrinsics)
+    assert isinstance(loaded.views["brown.jpg"].intrinsics, OpenCVIntrinsics)
+
+    test_uv = as_points2d(np.array([[300.0, 250.0], [720.0, 580.0]], dtype=np.float64))
+    for v_orig in (v_fisheye, v_brown):
+        v_load = loaded.views[v_orig.name]
+        o1, d1 = v_orig.pixel_rays(test_uv)
+        o2, d2 = v_load.pixel_rays(test_uv)
+        np.testing.assert_allclose(o2, o1, atol=1e-5)
+        np.testing.assert_allclose(d2, d1, atol=1e-5)
