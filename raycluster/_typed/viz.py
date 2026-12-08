@@ -783,14 +783,22 @@ def _draw_tile_crop_panel(
     focus_dets: list[Detection2D],
     split_data: DatasetSplitData,
     all_pred_dets: list[Detection2D],
+    focus_point_px: tuple[float, float] | None = None,
 ) -> None:
     """Render one cropped native UAV tile panel with GT (green) & Pred (orange/red) overlays."""
     img_path = split_data.image_paths.get(tile_filename) or split_data.image_paths.get(
         Path(tile_filename).stem
     )
     rgb = _load_tile_rgb(img_path)
-    tile_w = focus_dets[0].tile_width if focus_dets else 1024
-    tile_h = focus_dets[0].tile_height if focus_dets else 1024
+    origin = split_data.tile_origins.get(tile_filename) or split_data.tile_origins.get(
+        Path(tile_filename).stem
+    )
+    tile_w = (
+        focus_dets[0].tile_width if focus_dets else (origin.out_w if origin is not None else 1024)
+    )
+    tile_h = (
+        focus_dets[0].tile_height if focus_dets else (origin.out_h if origin is not None else 1024)
+    )
     if rgb is not None:
         tile_h, tile_w = rgb.shape[:2]
         ax.imshow(rgb, zorder=1)
@@ -853,7 +861,7 @@ def _draw_tile_crop_panel(
             zorder=10,
         )
 
-    # Zoom cleanly around focus detections inside tile
+    # Zoom cleanly around focus detections or projected GNSS point inside tile
     if focus_rings:
         pts = np.vstack(focus_rings)
         x0, y0 = np.min(pts, axis=0)
@@ -861,6 +869,20 @@ def _draw_tile_crop_panel(
         pad = max(60.0, max(float(x1 - x0), float(y1 - y0)) * 1.4)
         ax.set_xlim(max(0.0, float(x0) - pad), min(float(tile_w), float(x1) + pad))
         ax.set_ylim(min(float(tile_h), float(y1) + pad), max(0.0, float(y0) - pad))
+    elif focus_point_px is not None:
+        ux, uy = focus_point_px
+        ax.scatter(
+            [ux],
+            [uy],
+            marker="*",
+            s=140,
+            color="#22c55e",
+            edgecolor="black",
+            zorder=11,
+        )
+        pad = 90.0
+        ax.set_xlim(max(0.0, ux - pad), min(float(tile_w), ux + pad))
+        ax.set_ylim(min(float(tile_h), uy + pad), max(0.0, uy - pad))
 
     ax.set_title(tile_filename, fontsize=8.5)
     ax.set_xticks([])
@@ -882,6 +904,7 @@ def plot_cluster_snippet(
     all_pred_dets: list[Detection2D],
     margin_m: float,
     out_path: Path,
+    fallback_tile_points: list[tuple[str, float, float]] | None = None,
 ) -> Path:
     """Render dual-panel verification snippet: cropped ODM orthophoto + up to 4 contributing tiles."""
     fig = plt.figure(figsize=(14.0, 7.2))
@@ -1036,11 +1059,24 @@ def plot_cluster_snippet(
             by_tile.setdefault(mem.detection.tile_filename, []).append(mem.detection)
 
     chosen_tiles = sorted(by_tile.keys(), key=lambda t: (-len(by_tile[t]), t))[:4]
+    pt_by_tile: dict[str, tuple[float, float]] = {}
+    if not chosen_tiles and fallback_tile_points:
+        for tname, u_px, v_px in fallback_tile_points[:4]:
+            chosen_tiles.append(tname)
+            pt_by_tile[tname] = (u_px, v_px)
+
     for slot in range(4):
         ax_tile = fig.add_subplot(slice_grid[slot // 2, slot % 2])
         if slot < len(chosen_tiles):
             tname = chosen_tiles[slot]
-            _draw_tile_crop_panel(ax_tile, tname, by_tile[tname], split_data, all_pred_dets)
+            _draw_tile_crop_panel(
+                ax_tile,
+                tname,
+                by_tile.get(tname, []),
+                split_data,
+                all_pred_dets,
+                focus_point_px=pt_by_tile.get(tname),
+            )
         else:
             ax_tile.axis("off")
 

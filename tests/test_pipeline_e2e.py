@@ -158,3 +158,78 @@ def test_real_odm_helenenschacht_loader() -> None:
     origins, dirs = first_view.pixel_rays(center_px)
     depths = scene.cast_rays(origins, dirs)
     assert bool(np.isfinite(depths[0]) and depths[0] > 0.0)
+
+
+def test_footprints_geojson_and_external_gnss_fn_tile_projection(tmp_path: Path) -> None:
+    bundle = build_synthetic_survey(
+        tmp_path / "gnss_fn", gt_format="coco", include_footprints_geojson=True
+    )
+    preds_dir = write_synthetic_predictions(bundle, tmp_path / "preds", pred_format="coco")
+
+    # Add an external GeoJSON GNSS target missing predictions on `test` to exercise GNSS fallback crop
+    missed_obj = next(o for o in bundle.gt_objects if o.obj_id == "te_mound_missed")
+    ext_geojson = tmp_path / "external_gnss.geojson"
+    ext_geojson.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "geometry": {
+                            "type": "Point",
+                            "coordinates": [missed_obj.utm_xy[0], missed_obj.utm_xy[1]],
+                        },
+                        "properties": {
+                            "object_id": "gnss_missed_mound",
+                            "label": "mound",
+                            "split": "test",
+                            "radius_m": 1.8,
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    out_geo = tmp_path / "out_geo"
+    cfg = load_config(
+        cli_overrides={
+            "odm_dir": bundle.odm_dir,
+            "dataset_dir": bundle.dataset_dir,
+            "preds_dir": preds_dir,
+            "output_dir": out_geo,
+            "gt_geojson": ext_geojson,
+            "eps_grid": [1.5, 2.5],
+            "conf_grid": [0.25, 0.60],
+            "match_threshold_grid": [1.5, 2.5],
+        }
+    )
+    art = run_evaluation_pipeline(cfg)
+    fn_snips = list((art.output_dir / "snippets" / "FN").glob("*.png"))
+    assert len(fn_snips) == 1
+    assert fn_snips[0].stem == "gnss_missed_mound"
+    assert fn_snips[0].stat().st_size > 10_000
+
+    # Also verify direct 3D->tile camera projection fallback when a GNSS GT has no 2D member raycasts
+    from raycluster._typed.o3d import MeshScene
+    from raycluster._typed.odm import load_reconstruction, resolve_odm_paths
+    from raycluster.io import load_raylabel_dataset
+    from raycluster.raycaster import GTCluster3D, TileRaycaster, project_gt_point_to_split_tiles
+
+    odm_paths = resolve_odm_paths(bundle.odm_dir)
+    recon = load_reconstruction(odm_paths.reconstruction_path, ortho_path=odm_paths.ortho_path)
+    rc = TileRaycaster(MeshScene(odm_paths.mesh_path), recon.views, recon.project_frame)
+    ds = load_raylabel_dataset(bundle.dataset_dir)
+    unlinked_gnss = GTCluster3D(
+        gt_id="gnss_only",
+        split="test",
+        class_name="mound",
+        centroid_utm=(missed_obj.utm_xy[0], missed_obj.utm_xy[1], 0.0),
+        radius_m=1.8,
+        footprint_utm=None,
+        member_raycasts=(),
+    )
+    projected_tiles = project_gt_point_to_split_tiles(rc, unlinked_gnss, ds.splits["test"])
+    assert len(projected_tiles) == 2

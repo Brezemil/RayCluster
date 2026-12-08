@@ -41,12 +41,14 @@ from raycluster.io import (
     load_external_gt_geojson,
     load_raylabel_dataset,
     load_split_predictions,
+    split_has_prediction_source,
 )
 from raycluster.raycaster import (
     GTCluster3D,
     RaycastedDetection,
     TileRaycaster,
     build_gt_3d_for_splits,
+    project_gt_point_to_split_tiles,
 )
 
 logger = logging.getLogger(__name__)
@@ -67,35 +69,6 @@ class EvaluationArtifacts:
     coordinates_csv: Path
     heatmap_geotiff: Path | None
     snippet_paths: tuple[Path, ...]
-
-
-def _split_has_prediction_source(config: RayClusterConfig, split: str) -> bool:
-    explicit = {"train": config.pred_train, "val": config.pred_val, "test": config.pred_test}.get(
-        split
-    )
-    if explicit is not None:
-        return True
-    src = config.preds_dir
-    if src is None or not src.is_dir():
-        return False
-    cands = [
-        src / f"predictions_{split}.json",
-        src / f"{split}_predictions.json",
-        src / f"coco_predictions_{split}.json",
-        src / "annotations" / f"instances_{split}.json",
-        src / split / "predictions.json",
-        src / f"{split}.csv",
-        src / f"{split}_predictions.csv",
-        src / f"predictions_{split}.csv",
-        src / split / "predictions.csv",
-    ]
-    if any(p.is_file() for p in cands):
-        return True
-    dirs_txt = [src / "labels" / split, src / split / "labels", src / split]
-    if any(d.is_dir() and any(d.glob("*.txt")) for d in dirs_txt):
-        return True
-    dirs_json = [src / "images" / split, src / split / "images", src / split]
-    return any(d.is_dir() and any(d.glob("*.json")) for d in dirs_json)
 
 
 def _prefix_detections(dets: list[Detection2D], split: str) -> list[Detection2D]:
@@ -324,7 +297,12 @@ def run_evaluation_pipeline(config: RayClusterConfig) -> EvaluationArtifacts:
     active_cal_splits: list[str] = []
 
     for split, sdata in dataset.splits.items():
-        has_src = _split_has_prediction_source(config, split)
+        has_src = split_has_prediction_source(
+            split_sources[split],
+            split=split,
+            split_data=sdata,
+            pred_format=config.pred_format,
+        )
         dets = load_split_predictions(
             split_sources[split],
             split=split,
@@ -591,6 +569,11 @@ def run_evaluation_pipeline(config: RayClusterConfig) -> EvaluationArtifacts:
                 out_path=snippets_root / "FP" / f"{item.cluster_id}.png",
             )
         else:
+            fallback_pts = (
+                None
+                if item.member_raycasts
+                else project_gt_point_to_split_tiles(raycaster, item, eval_split_data)
+            )
             out_snip = plot_cluster_snippet(
                 status="FN",
                 pred_cluster=None,
@@ -605,6 +588,7 @@ def run_evaluation_pipeline(config: RayClusterConfig) -> EvaluationArtifacts:
                 all_pred_dets=eval_pred_2d,
                 margin_m=config.snippet_margin_m,
                 out_path=snippets_root / "FN" / f"{item.gt_id}.png",
+                fallback_tile_points=fallback_pts,
             )
         snippet_paths.append(out_snip)
 

@@ -390,20 +390,116 @@ def _group_gt_raycasts(
     return clusters
 
 
-def _external_to_gt_cluster(ext: ExternalGT3D, split: str) -> GTCluster3D:
+def _maybe_to_utm(
+    centroid_utm: tuple[float, float, float],
+    footprint_utm: Points2D | None,
+    project_frame: ProjectFrame,
+) -> tuple[tuple[float, float, float], Points2D | None]:
+    """Convert WGS84 lon/lat coordinates in GeoJSON to projected UTM when needed."""
+    cx, cy, cz = centroid_utm
+    if project_frame.epsg is None or not (abs(cx) <= 180.0 and abs(cy) <= 90.0):
+        return centroid_utm, footprint_utm
+    ux, uy = project_frame.wgs84_to_utm(cx, cy)
+    new_poly: Points2D | None = None
+    if footprint_utm is not None and len(footprint_utm) >= 3:
+        pts_u = np.array(
+            [project_frame.wgs84_to_utm(float(p[0]), float(p[1])) for p in footprint_utm],
+            dtype=np.float64,
+        )
+        new_poly = as_points2d(pts_u)
+    return (ux, uy, cz), new_poly
+
+
+def _match_member_raycasts(
+    ext: ExternalGT3D,
+    utm_centroid: tuple[float, float, float],
+    gt_rcs: list[RaycastedDetection],
+    gt_cluster_eps_m: float,
+) -> tuple[RaycastedDetection, ...]:
+    """Link matching 2D-GT raycasts onto a GeoJSON 3D object for snippet visualization."""
+    max_dist = max(ext.radius_m * 1.8, gt_cluster_eps_m, 2.5)
+    cands = [
+        r
+        for r in gt_rcs
+        if r.detection.class_name == ext.class_name
+        and distance_xy(r.centroid_utm, utm_centroid) <= max_dist
+    ]
+    if ext.tiles:
+        tile_set = set(ext.tiles)
+        by_tile = [
+            r
+            for r in cands
+            if r.detection.tile_filename in tile_set or r.detection.tile_stem in tile_set
+        ]
+        if by_tile:
+            return tuple(by_tile)
+    return tuple(cands)
+
+
+def _external_to_gt_cluster(
+    ext: ExternalGT3D,
+    split: str,
+    *,
+    project_frame: ProjectFrame,
+    gt_rcs: list[RaycastedDetection],
+    gt_cluster_eps_m: float,
+) -> GTCluster3D:
+    utm_cent, utm_poly = _maybe_to_utm(ext.centroid_utm, ext.footprint_utm, project_frame)
+    members = _match_member_raycasts(ext, utm_cent, gt_rcs, gt_cluster_eps_m)
     return GTCluster3D(
         gt_id=ext.object_id,
         split=split,
         class_name=ext.class_name,
-        centroid_utm=ext.centroid_utm,
+        centroid_utm=utm_cent,
         radius_m=max(ext.radius_m, 0.25),
-        footprint_utm=ext.footprint_utm
-        if ext.footprint_utm is not None
-        else _fallback_diamond(
-            ext.centroid_utm[0], ext.centroid_utm[1], radius_m=max(ext.radius_m * 0.5, 0.25)
-        ),
-        member_raycasts=(),
+        footprint_utm=utm_poly
+        if utm_poly is not None
+        else _fallback_diamond(utm_cent[0], utm_cent[1], radius_m=max(ext.radius_m * 0.5, 0.25)),
+        member_raycasts=members,
     )
+
+
+def project_gt_point_to_split_tiles(
+    raycaster: TileRaycaster,
+    gt_cluster: GTCluster3D,
+    split_data: DatasetSplitData,
+) -> list[tuple[str, float, float]]:
+    """Project a 3D GT centroid onto matching tile images (`(tile_filename, u_tile, v_tile)`)."""
+    ox, oy, oz = raycaster.project_frame.offset_xyz
+    lx = gt_cluster.centroid_utm[0] - ox
+    ly = gt_cluster.centroid_utm[1] - oy
+    lz = gt_cluster.centroid_utm[2] - oz
+
+    # Sample terrain surface elevation via vertical ray if external GT omitted height (z == 0 UTM)
+    if abs(gt_cluster.centroid_utm[2]) < 1e-6:
+        _, mx = raycaster.scene.bounds
+        top_z = float(mx[2]) + 25.0
+        depths = raycaster.scene.cast_rays(
+            as_points3d(np.array([[lx, ly, top_z]], dtype=np.float64)),
+            as_points3d(np.array([[0.0, 0.0, -1.0]], dtype=np.float64)),
+        )
+        if np.isfinite(depths[0]) and depths[0] > 0.0:
+            lz = top_z - float(depths[0])
+
+    pt_local = as_points3d(np.array([[lx, ly, lz]], dtype=np.float64))
+    hits: dict[str, tuple[str, float, float]] = {}
+    for origin in split_data.tile_origins.values():
+        if origin.tile_filename in hits:
+            continue
+        resolved = raycaster.resolve_view(origin.source_image)
+        if resolved is None:
+            continue
+        _, view = resolved
+        uv_cam, valid = view.project(pt_local)
+        if not bool(valid[0]):
+            continue
+        sx = float(origin.read_w) / float(max(1, origin.out_w))
+        sy = float(origin.read_h) / float(max(1, origin.out_h))
+        u_tile = (float(uv_cam[0, 0]) - float(origin.x0)) / sx
+        v_tile = (float(uv_cam[0, 1]) - float(origin.y0)) / sy
+        if 0.0 <= u_tile <= float(origin.out_w) and 0.0 <= v_tile <= float(origin.out_h):
+            hits[origin.tile_filename] = (origin.tile_filename, u_tile, v_tile)
+    return [hits[k] for k in sorted(hits)]
 
 
 def build_gt_3d_for_splits(
@@ -435,10 +531,28 @@ def build_gt_3d_for_splits(
         # 1. Explicit external GT GeoJSON scoped to this split, or untagged external GT on unlabeled test
         ext_split = [o for o in ext if o.split.lower() == split]
         if ext_split:
-            gt_clusters_by_split[split] = [_external_to_gt_cluster(o, split) for o in ext_split]
+            gt_clusters_by_split[split] = [
+                _external_to_gt_cluster(
+                    o,
+                    split,
+                    project_frame=raycaster.project_frame,
+                    gt_rcs=gt_rcs,
+                    gt_cluster_eps_m=gt_cluster_eps_m,
+                )
+                for o in ext_split
+            ]
             continue
         if ext and all(not o.split for o in ext) and split == "test" and not sdata.gt_detections:
-            gt_clusters_by_split[split] = [_external_to_gt_cluster(o, split) for o in ext]
+            gt_clusters_by_split[split] = [
+                _external_to_gt_cluster(
+                    o,
+                    split,
+                    project_frame=raycaster.project_frame,
+                    gt_rcs=gt_rcs,
+                    gt_cluster_eps_m=gt_cluster_eps_m,
+                )
+                for o in ext
+            ]
             continue
 
         # 2. RayLabel footprints.geojson object_3d entries matching this split (or tile overlap)
@@ -450,7 +564,16 @@ def build_gt_3d_for_splits(
             or (not o.split and o.tiles and bool(tile_set.intersection(o.tiles)))
         ]
         if geo_split:
-            gt_clusters_by_split[split] = [_external_to_gt_cluster(o, split) for o in geo_split]
+            gt_clusters_by_split[split] = [
+                _external_to_gt_cluster(
+                    o,
+                    split,
+                    project_frame=raycaster.project_frame,
+                    gt_rcs=gt_rcs,
+                    gt_cluster_eps_m=gt_cluster_eps_m,
+                )
+                for o in geo_split
+            ]
             continue
 
         # 3. Default: cluster raycasted 2D GT detections into physical 3D GT objects

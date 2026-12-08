@@ -363,6 +363,15 @@ def _parse_coco_ring(obj: dict[str, Any]) -> Points2D | None:
     return None
 
 
+def _known_tile_stems(
+    image_paths: dict[str, Path],
+    known_origins: dict[str, TileOrigin],
+) -> set[str]:
+    stems = {Path(k).stem for k in image_paths}
+    stems.update(Path(k).stem for k in known_origins)
+    return stems
+
+
 def _load_coco_annotations_or_preds(
     coco_path: Path,
     *,
@@ -373,22 +382,30 @@ def _load_coco_annotations_or_preds(
     class_names_fallback: dict[int, str],
     coco_id_to_filename: dict[str, str] | None = None,
     coco_category_id_to_name: dict[int, str] | None = None,
+    filter_to_known_tiles: bool = False,
 ) -> tuple[list[Detection2D], dict[str, TileOrigin], tuple[str, ...]]:
     payload: Any = json.loads(coco_path.read_text(encoding="utf-8"))
     origins = dict(known_origins)
     dims_cache: dict[str, tuple[int, int]] = {}
     id_lookup = coco_id_to_filename or {}
     cat_override = coco_category_id_to_name or {}
+    known_stems = (
+        _known_tile_stems(image_paths, known_origins) if filter_to_known_tiles else set[str]()
+    )
 
     # Case A: Standard COCO prediction results array: [{"image_id", "category_id", "bbox", "score"}]
     if isinstance(payload, list):
         by_stem: dict[str, str] = {p.stem: p.name for p in image_paths.values() if p.is_file()}
-        cat_map = {idx + 1: name for idx, name in sorted(class_names_fallback.items())}
+        item_dicts = [_as_dict_sa(x) for x in cast(list[Any], payload) if isinstance(x, dict)]
+        observed_cat_ids = {
+            int(it["category_id"]) for it in item_dicts if it.get("category_id") is not None
+        }
+        zero_based = 0 in observed_cat_ids
+        cat_map_1based = {idx + 1: name for idx, name in sorted(class_names_fallback.items())}
+        fallback_map = class_names_fallback if zero_based else cat_map_1based
+
         dets: list[Detection2D] = []
-        for item_raw in cast(list[Any], payload):
-            if not isinstance(item_raw, dict):
-                continue
-            item = _as_dict_sa(item_raw)
+        for item in item_dicts:
             raw_img_id: Any = item.get("image_id")
             if raw_img_id is None:
                 continue
@@ -401,7 +418,11 @@ def _load_coco_annotations_or_preds(
             elif Path(id_str).stem in by_stem:
                 fname = by_stem[Path(id_str).stem]
             else:
+                if known_stems and Path(id_str).stem not in known_stems:
+                    continue
                 fname = id_str
+            if known_stems and Path(fname).stem not in known_stems:
+                continue
             w, h = _image_dims(
                 image_paths.get(fname) or image_paths.get(Path(fname).stem), dims_cache, fname
             )
@@ -410,7 +431,10 @@ def _load_coco_annotations_or_preds(
             cls_idx = int(item.get("category_id", 1))
             cls_name = cat_override.get(
                 cls_idx,
-                cat_map.get(cls_idx, class_names_fallback.get(cls_idx, f"class_{cls_idx}")),
+                fallback_map.get(
+                    cls_idx,
+                    class_names_fallback.get(cls_idx, f"class_{cls_idx}"),
+                ),
             )
             score = float(item.get("score", item.get("confidence", 1.0)))
 
@@ -471,6 +495,8 @@ def _load_coco_annotations_or_preds(
         if im_info is None:
             continue
         fname = str(im_info["file_name"])
+        if known_stems and Path(fname).stem not in known_stems:
+            continue
         w, h = dims_cache.get(fname, (1024, 1024))
         origin = _infer_tile_origin(fname, w, h, split, origins)
         origins.setdefault(fname, origin)
@@ -513,6 +539,7 @@ def _load_yolo_folder(
     known_origins: dict[str, TileOrigin],
     split: str,
     class_names_map: dict[int, str],
+    filter_to_known_tiles: bool = False,
 ) -> tuple[list[Detection2D], dict[str, TileOrigin], tuple[str, ...]]:
     origins = dict(known_origins)
     dims_cache: dict[str, tuple[int, int]] = {}
@@ -520,8 +547,13 @@ def _load_yolo_folder(
     if not labels_dir.is_dir():
         return dets, origins, ()
 
+    known_stems = (
+        _known_tile_stems(image_paths, known_origins) if filter_to_known_tiles else set[str]()
+    )
     for txt_path in sorted(labels_dir.glob("*.txt")):
         stem = txt_path.stem
+        if known_stems and stem not in known_stems:
+            continue
         img_p = image_paths.get(stem)
         fname = img_p.name if img_p is not None else f"{stem}.png"
         w, h = _image_dims(img_p, dims_cache, fname)
@@ -592,6 +624,7 @@ def _load_labelme_folder(
     image_paths: dict[str, Path],
     known_origins: dict[str, TileOrigin],
     split: str,
+    filter_to_known_tiles: bool = False,
 ) -> tuple[list[Detection2D], dict[str, TileOrigin], tuple[str, ...]]:
     origins = dict(known_origins)
     dims_cache: dict[str, tuple[int, int]] = {}
@@ -599,6 +632,9 @@ def _load_labelme_folder(
     if not labelme_dir.is_dir():
         return dets, origins, ()
 
+    known_stems = (
+        _known_tile_stems(image_paths, known_origins) if filter_to_known_tiles else set[str]()
+    )
     for jp in sorted(labelme_dir.glob("*.json")):
         if jp.name in ("export_summary.json", "slice_metadata.json"):
             continue
@@ -611,6 +647,8 @@ def _load_labelme_folder(
         stem = jp.stem
         img_name_raw = str(data.get("imagePath", "")).strip()
         fname = Path(img_name_raw).name if img_name_raw else f"{stem}.png"
+        if known_stems and stem not in known_stems and Path(fname).stem not in known_stems:
+            continue
         img_p = image_paths.get(fname) or image_paths.get(stem)
         w = int(data.get("imageWidth") or 0)
         h = int(data.get("imageHeight") or 0)
@@ -685,7 +723,7 @@ def _load_csv_predictions(
     if not csv_path.is_file():
         return dets, origins, ()
 
-    stems_known = {Path(k).stem for k in image_paths}
+    stems_known = _known_tile_stems(image_paths, known_origins)
     with csv_path.open("r", encoding="utf-8", newline="") as f:
         reader = csv.DictReader(f)
         for row in reader:
@@ -883,6 +921,119 @@ def load_raylabel_dataset(
     )
 
 
+def _resolve_prediction_target(
+    src: Path,
+    split: str,
+    pred_format: PredFormat,
+) -> tuple[PredFormat, Path | None, bool]:
+    """Resolve format, path, and whether to filter flat shared directories by split tile stems."""
+    cand_coco = [
+        src / f"predictions_{split}.json",
+        src / f"{split}_predictions.json",
+        src / f"coco_predictions_{split}.json",
+        src / "annotations" / f"instances_{split}.json",
+        src / split / "predictions.json",
+    ]
+    flat_coco = [src / "predictions.json", src / "coco_predictions.json"]
+    cand_csv = [
+        src / f"{split}.csv",
+        src / f"{split}_predictions.csv",
+        src / f"predictions_{split}.csv",
+        src / split / "predictions.csv",
+    ]
+    flat_csv = [src / "predictions.csv", *sorted(src.glob("*.csv"))]
+    cand_yolo = [
+        src / "labels" / split,
+        src / split / "labels",
+        src / split,
+    ]
+    flat_yolo = [src / "labels", src]
+    cand_labelme = [
+        src / "images" / split,
+        src / split / "images",
+        src / split,
+    ]
+    flat_labelme = [src / "images", src]
+
+    fmt = pred_format
+    if fmt == "auto":
+        if any(p.is_file() for p in cand_coco):
+            fmt = "coco"
+        elif any(p.is_file() for p in cand_csv):
+            fmt = "csv"
+        elif any(d.is_dir() and any(d.glob("*.txt")) for d in cand_yolo):
+            fmt = "yolo"
+        elif any(d.is_dir() and any(d.glob("*.json")) for d in cand_labelme):
+            fmt = "labelme"
+        elif any(p.is_file() for p in flat_coco):
+            fmt = "coco"
+        elif any(p.is_file() for p in flat_csv):
+            fmt = "csv"
+        elif any(d.is_dir() and any(d.glob("*.txt")) for d in flat_yolo):
+            fmt = "yolo"
+        elif any(d.is_dir() and any(d.glob("*.json")) for d in flat_labelme):
+            fmt = "labelme"
+
+    if fmt == "coco":
+        cf = next((p for p in cand_coco if p.is_file()), None)
+        if cf is not None:
+            return "coco", cf, False
+        ff = next((p for p in flat_coco if p.is_file()), None)
+        return "coco", ff, True
+
+    if fmt == "csv":
+        cs = next((p for p in cand_csv if p.is_file()), None)
+        if cs is not None:
+            return "csv", cs, False
+        fs = next((p for p in flat_csv if p.is_file()), None)
+        return "csv", fs, True
+
+    if fmt == "yolo":
+        yd = next((d for d in cand_yolo if d.is_dir() and any(d.glob("*.txt"))), None)
+        if yd is not None:
+            return "yolo", yd, False
+        fd = next((d for d in flat_yolo if d.is_dir() and any(d.glob("*.txt"))), None)
+        return "yolo", fd, True
+
+    if fmt == "labelme":
+        ld = next((d for d in cand_labelme if d.is_dir() and any(d.glob("*.json"))), None)
+        if ld is not None:
+            return "labelme", ld, False
+        fl = next((d for d in flat_labelme if d.is_dir() and any(d.glob("*.json"))), None)
+        return "labelme", fl, True
+
+    return fmt, None, False
+
+
+def split_has_prediction_source(
+    preds_source: Path | None,
+    *,
+    split: str,
+    split_data: DatasetSplitData,
+    pred_format: PredFormat = "auto",
+) -> bool:
+    """Return True when split-scoped or matching flat prediction files exist for ``split``."""
+    if preds_source is None:
+        return False
+    src = Path(preds_source).resolve()
+    if not src.exists():
+        return False
+    if src.is_file():
+        return True
+    fmt, target, is_shared = _resolve_prediction_target(src, split, pred_format)
+    if target is None:
+        return False
+    if not is_shared:
+        return True
+    known = _known_tile_stems(split_data.image_paths, split_data.tile_origins)
+    if fmt == "yolo" and target.is_dir():
+        return any(p.stem in known for p in target.glob("*.txt"))
+    if fmt == "labelme" and target.is_dir():
+        return any(p.stem in known for p in target.glob("*.json"))
+    # For flat shared COCO/CSV, decide once loaded (detections > 0)
+    return False
+
+
 def load_split_predictions(
     preds_source: Path | None,
     *,
@@ -927,52 +1078,13 @@ def load_split_predictions(
         )
         return dets
 
-    # Directory discovery inside preds_dir
-    cand_coco = [
-        src / f"predictions_{split}.json",
-        src / f"{split}_predictions.json",
-        src / f"coco_predictions_{split}.json",
-        src / "annotations" / f"instances_{split}.json",
-        src / split / "predictions.json",
-    ]
-    cand_csv = [
-        src / f"{split}.csv",
-        src / f"{split}_predictions.csv",
-        src / f"predictions_{split}.csv",
-        src / split / "predictions.csv",
-    ]
-    cand_yolo = [
-        src / "labels" / split,
-        src / split / "labels",
-        src / split,
-    ]
-    cand_labelme = [
-        src / "images" / split,
-        src / split / "images",
-        src / split,
-    ]
-
-    fmt = pred_format
-    if fmt == "auto":
-        if any(p.is_file() for p in cand_coco):
-            fmt = "coco"
-        elif any(p.is_file() for p in cand_csv):
-            fmt = "csv"
-        elif any(d.is_dir() and any(d.glob("*.txt")) for d in cand_yolo):
-            fmt = "yolo"
-        elif any(d.is_dir() and any(d.glob("*.json")) for d in cand_labelme):
-            fmt = "labelme"
-        elif any(src.glob("*.txt")):
-            fmt = "yolo"
-        elif any(src.glob("*.json")):
-            fmt = "labelme"
+    fmt, target, filter_shared = _resolve_prediction_target(src, split, pred_format)
+    if target is None:
+        return []
 
     if fmt == "coco":
-        cf = next((p for p in cand_coco if p.is_file()), None)
-        if cf is None:
-            return []
         dets, _, _ = _load_coco_annotations_or_preds(
-            cf,
+            target,
             is_predictions=True,
             image_paths=split_data.image_paths,
             known_origins=split_data.tile_origins,
@@ -980,18 +1092,13 @@ def load_split_predictions(
             class_names_fallback=class_map,
             coco_id_to_filename=split_data.coco_id_to_filename,
             coco_category_id_to_name=split_data.coco_category_id_to_name,
+            filter_to_known_tiles=filter_shared,
         )
         return dets
 
     if fmt == "csv":
-        csv_f = next((p for p in cand_csv if p.is_file()), None)
-        if csv_f is None:
-            any_csvs = sorted(src.glob("*.csv"))
-            csv_f = any_csvs[0] if any_csvs else None
-        if csv_f is None:
-            return []
         dets, _, _ = _load_csv_predictions(
-            csv_f,
+            target,
             image_paths=split_data.image_paths,
             known_origins=split_data.tile_origins,
             split=split,
@@ -1000,32 +1107,24 @@ def load_split_predictions(
         return dets
 
     if fmt == "yolo":
-        yd = next((d for d in cand_yolo if d.is_dir() and any(d.glob("*.txt"))), None)
-        if yd is None and any(src.glob("*.txt")):
-            yd = src
-        if yd is None:
-            return []
         dets, _, _ = _load_yolo_folder(
-            yd,
+            target,
             is_predictions=True,
             image_paths=split_data.image_paths,
             known_origins=split_data.tile_origins,
             split=split,
             class_names_map=class_map,
+            filter_to_known_tiles=filter_shared,
         )
         return dets
 
     if fmt == "labelme":
-        ld = next((d for d in cand_labelme if d.is_dir() and any(d.glob("*.json"))), None)
-        if ld is None and any(src.glob("*.json")):
-            ld = src
-        if ld is None:
-            return []
         dets, _, _ = _load_labelme_folder(
-            ld,
+            target,
             image_paths=split_data.image_paths,
             known_origins=split_data.tile_origins,
             split=split,
+            filter_to_known_tiles=filter_shared,
         )
         return dets
 
