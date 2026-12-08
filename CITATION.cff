@@ -1,0 +1,36 @@
+cff-version: 1.2.0
+title: "RayCluster: Geospatial 3D Raycasting, DBSCAN Spatial Clustering, and 2D-vs-3D Evaluation Suite"
+message: "If you use RayCluster in academic research, please cite it using the metadata from this file."
+type: software
+authors:
+  - given-names: Emil
+    family-names: Brezovsky
+    affiliation: "Institute of Geomatics, Department of Ecosystem Management, Climate and Biodiversity, University of Natural Resources and Life Sciences, Vienna (BOKU)"
+version: "0.1.0"
+date-released: "2026-09-30"
+license: MIT
+repository-code: "https://github.com/Brezemil/RayCluster"
+url: "https://github.com/Brezemil/RayCluster"
+keywords:
+  - photogrammetry
+  - UAV
+  - OpenDroneMap
+  - Open3D
+  - 3D raycasting
+  - DBSCAN
+  - spatial clustering
+  - object detection evaluation
+references:
+  - type: thesis
+    thesis-type: "Master's thesis"
+    title: "Deep Learning for Ailanthus altissima Detection in High Resolution UAV Imagery"
+    authors:
+      - given-names: Emil
+        family-names: Brezovsky
+        affiliation: "Institute of Geomatics, Department of Ecosystem Management, Climate and Biodiversity, University of Natural Resources and Life Sciences, Vienna (BOKU); Czech University of Life Sciences Prague (CZU)"
+    institution:
+      name: "University of Natural Resources and Life Sciences, Vienna (BOKU) & Czech University of Life Sciences Prague (CZU)"
+      city: Vienna
+      country: AT
+    year: 2026
+    date-published: "2026-09-30"

@@ -2,7 +2,7 @@
 name = "raycluster"
 version = "0.1.0"
 description = "3D photogrammetric raycasting, DBSCAN clustering, and 2D-vs-3D evaluation for ODM & RayLabel datasets"
-authors = ["Brezemil"]
+authors = ["Emil Brezovsky"]
 channels = ["conda-forge"]
 platforms = ["win-64", "linux-64"]
 

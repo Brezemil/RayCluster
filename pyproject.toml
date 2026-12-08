@@ -8,7 +8,12 @@ version = "0.1.0"
 description = "3D photogrammetric raycasting, DBSCAN spatial clustering, and 2D-vs-3D evaluation for ODM and RayLabel datasets"
 readme = "README.md"
 requires-python = ">=3.12"
+authors = [{ name = "Emil Brezovsky" }]
 license = { text = "MIT" }
+
+[project.urls]
+Repository = "https://github.com/Brezemil/RayCluster"
+Issues = "https://github.com/Brezemil/RayCluster/issues"
 
 [project.scripts]
 raycluster = "raycluster.cli:app"

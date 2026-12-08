@@ -1,5 +1,11 @@
 # RayCluster
 
+[![CI](https://github.com/Brezemil/RayCluster/actions/workflows/ci.yml/badge.svg)](https://github.com/Brezemil/RayCluster/actions/workflows/ci.yml)
+[![Code style: ruff](https://img.shields.io/badge/code%20style-ruff-000000.svg)](https://github.com/astral-sh/ruff)
+[![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Type Checked: Pyright Strict](https://img.shields.io/badge/pyright-strict-green.svg)](https://github.com/microsoft/pyright)
+
 > **Geospatial 3D raycasting, DBSCAN spatial clustering, and 2D-vs-3D evaluation suite for OpenDroneMap (ODM) reconstructions and `RayLabel` datasets.**
 
 In tiled drone photogrammetry workflows, a single physical object frequently spans multiple overlapping flight lines, camera viewpoints, and slice borders — causing standard 2D image-space metrics to double-count duplicates and over-penalize boundary noise. **RayCluster** projects offline 2D predictions from **any object detector or segmentor** onto your ODM 3D surface mesh, consolidates detections in metric UTM coordinates with DBSCAN, calibrates hyperparameters strictly on `train + val`, and produces an impartial **2D slice vs. 3D object** evaluation on `test` complete with publication plots, orthophoto maps, GIS exports, and verification snippets.
@@ -70,7 +76,7 @@ $$
 `RayCluster` manages its environment via [`pixi`](https://pixi.sh/) with `conda-forge` binaries (`open3d`, `gdal`, `libgdal-core`, `pyproj`, `shapely`, `scikit-learn`, `matplotlib-base`, `typer`, `rich`). On Windows, `opencv` is intentionally omitted to avoid Qt/GDAL DLL conflicts; raster masks are polygonized cleanly via `gdal.Polygonize`.
 
 ```powershell
-git clone <your-raycluster-url> RayCluster
+git clone https://github.com/Brezemil/RayCluster.git
 cd RayCluster
 pixi install
 pixi run check
@@ -204,7 +210,26 @@ results/
 pixi run check       # Runs ruff check, ruff format --check, pyright (strict), and pytest -q
 pixi run lint        # Auto-fixes lints and formats with Ruff
 pixi run typecheck   # Strict Pyright across raycluster/ and tests/
-pixi run test        # Headless pytest suite
+pixi run test        # Headless pytest suite (self-contained synthetic ODM + RayLabel closed-loop benchmark)
 ```
 
+For quick reviewer verification without external survey data, `pixi run test` runs an end-to-end synthetic multi-camera ODM + `RayLabel` closed-loop evaluation benchmark alongside distortion, padding, calibration, and GIS export tests.
+
 See [AGENTS.md](file:///C:/Users/emilb/Documents/GitHub/RayCluster/AGENTS.md) for architecture invariants and the untyped third-party adapter boundary rules.
+
+---
+
+## Citation & License
+
+`RayCluster` is released under the [MIT License](LICENSE). If you use `RayCluster` in academic work, please cite [CITATION.cff](CITATION.cff):
+
+```bibtex
+@software{brezovsky2026raycluster,
+  author  = {Brezovsky, Emil},
+  title   = {RayCluster: Geospatial 3D Raycasting, DBSCAN Spatial Clustering, and 2D-vs-3D Evaluation Suite},
+  year    = {2026},
+  version = {0.1.0},
+  url     = {https://github.com/Brezemil/RayCluster},
+  license = {MIT}
+}
+```
