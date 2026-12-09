@@ -1,9 +1,9 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
+  release:
+    types: [published]
 
 jobs:
   check:
@@ -28,4 +28,7 @@ jobs:
         env:
           MPLBACKEND: Agg
           PYTHONNOUSERSITE: "1"
+          NO_COLOR: "1"
+          TERM: dumb
+          COLUMNS: "160"
         run: pixi run check
