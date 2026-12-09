@@ -84,7 +84,7 @@ pixi run check
 
 ### Configuration Precedence (`.env`, `config.yaml`, CLI)
 
-Create optional `.env` and/or `config.yaml` files from the committed templates ([.env.example](file:///C:/Users/emilb/Documents/GitHub/RayCluster/.env.example) and [config.example.yaml](file:///C:/Users/emilb/Documents/GitHub/RayCluster/config.example.yaml); both `.env` and `config.yaml` are gitignored):
+Create optional `.env` and/or `config.yaml` files from the committed templates ([.env.example](.env.example) and [config.example.yaml](config.example.yaml); both `.env` and `config.yaml` are gitignored):
 
 **CLI Flags > `config.yaml` > `.env` > Built-in Defaults**
 
@@ -215,7 +215,7 @@ pixi run test        # Headless pytest suite (self-contained synthetic ODM + Ray
 
 For quick reviewer verification without external survey data, `pixi run test` runs an end-to-end synthetic multi-camera ODM + `RayLabel` closed-loop evaluation benchmark alongside distortion, padding, calibration, and GIS export tests.
 
-See [AGENTS.md](file:///C:/Users/emilb/Documents/GitHub/RayCluster/AGENTS.md) for architecture invariants and the untyped third-party adapter boundary rules.
+See [AGENTS.md](AGENTS.md) for architecture invariants and the untyped third-party adapter boundary rules.
 
 ---
 
