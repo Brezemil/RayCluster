@@ -6,9 +6,9 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Type Checked: Pyright Strict](https://img.shields.io/badge/pyright-strict-green.svg)](https://github.com/microsoft/pyright)
 
-> **Geospatial 3D raycasting, DBSCAN spatial clustering, and 2D-vs-3D evaluation suite for OpenDroneMap (ODM) reconstructions and `RayLabel` datasets.**
+Geospatial 3D raycasting, DBSCAN spatial clustering, and 2D-vs-3D evaluation suite for OpenDroneMap (ODM) reconstructions and `RayLabel` datasets.
 
-In tiled drone photogrammetry workflows, a single physical object frequently spans multiple overlapping flight lines, camera viewpoints, and slice borders — causing standard 2D image-space metrics to double-count duplicates and over-penalize boundary noise. **RayCluster** projects offline 2D predictions from **any object detector or segmentor** onto your ODM 3D surface mesh, consolidates detections in metric UTM coordinates with DBSCAN, calibrates hyperparameters strictly on `train + val`, and produces an impartial **2D slice vs. 3D object** evaluation on `test` complete with publication plots, orthophoto maps, GIS exports, and verification snippets.
+Why? In tiled drone photogrammetry workflows, a single physical object frequently spans multiple overlapping flight lines, camera viewpoints, and slice borders — causing standard 2D image-space metrics to double-count duplicates and over-penalize boundary noise. **RayCluster** projects offline 2D predictions from **any object detector or segmentor** onto your ODM 3D surface mesh, consolidates detections in metric UTM coordinates with DBSCAN, calibrates hyperparameters strictly on `train + val`, and produces an impartial **2D slice vs. 3D object** evaluation on `test` complete with publication plots, orthophoto maps, GIS exports, and verification snippets.
 
 ---
 
@@ -88,24 +88,24 @@ Create optional `.env` and/or `config.yaml` files from the committed templates (
 
 **CLI Flags > `config.yaml` > `.env` > Built-in Defaults**
 
-| `.env` Key | Maps to Config Field | Purpose |
-| :--- | :--- | :--- |
-| `RAYCLUSTER_ODM_DIR` | `odm_dir` | Default OpenDroneMap workspace path |
-| `RAYCLUSTER_DATASET_DIR` | `dataset_dir` | Default `RayLabel` dataset root path |
-| `RAYCLUSTER_PREDS_DIR` | `preds_dir` | Default offline predictions root |
-| `RAYCLUSTER_OUTPUT_DIR` | `output_dir` | Default output artifact folder |
-| `RAYCLUSTER_API_KEY` | — | Optional external service key (reserved) |
+| `.env` Key               | Maps to Config Field | Purpose                                  |
+|:------------------------ |:-------------------- |:---------------------------------------- |
+| `RAYCLUSTER_ODM_DIR`     | `odm_dir`            | Default OpenDroneMap workspace path      |
+| `RAYCLUSTER_DATASET_DIR` | `dataset_dir`        | Default `RayLabel` dataset root path     |
+| `RAYCLUSTER_PREDS_DIR`   | `preds_dir`          | Default offline predictions root         |
+| `RAYCLUSTER_OUTPUT_DIR`  | `output_dir`         | Default output artifact folder           |
+| `RAYCLUSTER_API_KEY`     | —                    | Optional external service key (reserved) |
 
 ---
 
 ## Input Compatibility Matrix
 
-| Input Category | Supported Formats & Layouts | Notes & Auto-Detection |
-| :--- | :--- | :--- |
-| **ODM Project (`--odm-dir`)** | `opensfm/reconstruction.json` (or `reconstruction.json`, `sparse/0/reconstruction.json`, `0/reconstruction.json`), `odm_meshing/odm_mesh.ply` (or `odm_25dmesh.ply`), `odm_orthophoto/odm_orthophoto.tif`, `odm_georeferencing/coords.txt` / `proj.txt` | Supports individual overrides via `--mesh-path`, `--reconstruction-path`, `--ortho-path`, `--images-dir`. |
-| **`RayLabel` Dataset (`--dataset-dir`)** | **COCO** (`annotations/instances_*.json`), **YOLO** (`labels/*/*.txt` + `data.yaml`), **Labelme** (`images/*/*.json` with `polygon`, `rectangle`, base64 `mask`), `footprints.geojson` (`object_3d`), `export_summary.json`, `slice_metadata.json` | Preserves canonical `data.yaml` class IDs; maps COCO integer `image_id` -> `file_name`; groups multi-tile unlinked GT boxes with `DBSCAN(gt_cluster_eps_m, min_samples=1)` unless `link_id` or `footprints.geojson` provides 3D IDs. |
-| **Offline Predictions (`--preds-dir`)** | **COCO JSON** results array `[{"image_id", "category_id", "bbox", "score"}]` or dict; **YOLO `.txt`** (`4`-col bbox, `5`-col bbox+conf, `8`/`9`-col OBB polygon, `>=6` seg polygon); **Labelme `.json`**; **CSV** (`class_name`/`class`/`label`, `tile_filename`/`filename`) | Accepts split-scoped folders (`labels/{train,val,test}`, `predictions_{split}.json`), explicit `--pred-train`/`--pred-val`/`--pred-test`, OR **flat shared dirs/files** (`preds_dir/*.txt`, `preds_dir/labels/*.txt`, `preds_dir/predictions.json`) automatically filtered per split without leakage. Auto-detects `0`- vs `1`-based COCO `category_id`. |
-| **External GNSS GT (`--gt-geojson`)** | GeoJSON `Point` or `Polygon` features (WGS84 lon/lat or projected UTM meters) | Automatically converts WGS84 into project UTM, attaches matching tile raycasts, and projects missed `FN` points onto overlapping native tiles for snippets. |
+| Input Category                           | Supported Formats & Layouts                                                                                                                                                                                                                                                  | Notes & Auto-Detection                                                                                                                                                                                                                                                                                                                                   |
+|:---------------------------------------- |:---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |:-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **ODM Project (`--odm-dir`)**            | `opensfm/reconstruction.json` (or `reconstruction.json`, `sparse/0/reconstruction.json`, `0/reconstruction.json`), `odm_meshing/odm_mesh.ply` (or `odm_25dmesh.ply`), `odm_orthophoto/odm_orthophoto.tif`, `odm_georeferencing/coords.txt` / `proj.txt`                      | Supports individual overrides via `--mesh-path`, `--reconstruction-path`, `--ortho-path`, `--images-dir`.                                                                                                                                                                                                                                                |
+| **`RayLabel` Dataset (`--dataset-dir`)** | **COCO** (`annotations/instances_*.json`), **YOLO** (`labels/*/*.txt` + `data.yaml`), **Labelme** (`images/*/*.json` with `polygon`, `rectangle`, base64 `mask`), `footprints.geojson` (`object_3d`), `export_summary.json`, `slice_metadata.json`                           | Preserves canonical `data.yaml` class IDs; maps COCO integer `image_id` -> `file_name`; groups multi-tile unlinked GT boxes with `DBSCAN(gt_cluster_eps_m, min_samples=1)` unless `link_id` or `footprints.geojson` provides 3D IDs.                                                                                                                     |
+| **Offline Predictions (`--preds-dir`)**  | **COCO JSON** results array `[{"image_id", "category_id", "bbox", "score"}]` or dict; **YOLO `.txt`** (`4`-col bbox, `5`-col bbox+conf, `8`/`9`-col OBB polygon, `>=6` seg polygon); **Labelme `.json`**; **CSV** (`class_name`/`class`/`label`, `tile_filename`/`filename`) | Accepts split-scoped folders (`labels/{train,val,test}`, `predictions_{split}.json`), explicit `--pred-train`/`--pred-val`/`--pred-test`, OR **flat shared dirs/files** (`preds_dir/*.txt`, `preds_dir/labels/*.txt`, `preds_dir/predictions.json`) automatically filtered per split without leakage. Auto-detects `0`- vs `1`-based COCO `category_id`. |
+| **External GNSS GT (`--gt-geojson`)**    | GeoJSON `Point` or `Polygon` features (WGS84 lon/lat or projected UTM meters)                                                                                                                                                                                                | Automatically converts WGS84 into project UTM, attaches matching tile raycasts, and projects missed `FN` points onto overlapping native tiles for snippets.                                                                                                                                                                                              |
 
 ---
 
@@ -135,31 +135,31 @@ pixi run raycluster evaluate `
   --raycast-mode robust
 ```
 
-| CLI Flag | Default | Description |
-| :--- | :--- | :--- |
-| `--odm-dir` | `None` | Root OpenDroneMap project folder |
-| `--dataset-dir` | `None` | Root `RayLabel` exported dataset folder |
-| `--preds-dir` | `None` | Predictions root folder or shared flat directory |
-| `--output-dir`, `-o` | `results` | Destination directory for all evaluation artifacts |
-| `--config`, `-c` | `config.yaml` (if present) | Optional YAML configuration file |
-| `--env-file` | `.env` (if present) | Optional `.env` environment file |
-| `--pred-train`, `--pred-val`, `--pred-test` | `None` | Explicit prediction file/folder overrides per split |
-| `--gt-geojson` | `None` | External field GNSS Point/Polygon GeoJSON override |
-| `--gt-format` | `auto` | Force GT parser: `auto`, `coco`, `yolo`, `labelme` |
-| `--pred-format` | `auto` | Force prediction parser: `auto`, `coco`, `yolo`, `labelme`, `csv` |
-| `--raycast-mode` | `robust` | `robust` (multi-ray `RayLabel` foreground cutoff) or `center` (single center ray) |
-| `--match-mode` | `distance` | 3D assignment mode: `distance` (meters) or `iou` (3D footprint IoU) |
-| `--match-threshold` | `2.5` (`distance`) / `0.3` (`iou`) | Primary 3D match threshold |
-| `--gt-cluster-eps` | `1.5` | DBSCAN radius (m) grouping unlinked 2D GT detections into 3D objects |
-| `--min-samples` | `1,2,3` | Comma-separated `min_samples` candidates evaluated on `train+val` |
-| `--eps-grid` | `0.5..5.0` (0.5 step) | Comma-separated DBSCAN `eps` values in meters |
-| `--conf-grid` | `0.10..0.90` (0.05 step) | Comma-separated confidence threshold grid |
-| `--match-threshold-grid` | `1.0,1.5,2.0,2.5,3.0,4.0,5.0` | Adaptable match thresholds for sensitivity heatmaps & curves |
-| `--std-conf` | `0.25` | Fixed confidence baseline benchmarked against `2D c*` and `3D (eps*, conf*)` |
-| `--max-snippets` | `None` (all) | Cap number of generated `TP`/`FP`/`FN` dual-panel snippets |
-| `--snippet-margin` | `8.0` | Half-width UTM crop margin in meters per snippet |
-| `--heatmap-pixel-size` | `0.5` | Pixel size (m) of exported GeoTIFF overlap heatmap |
-| `--model-name` | `model` | Label shown on charts and summary tables |
+| CLI Flag                                    | Default                            | Description                                                                       |
+|:------------------------------------------- |:---------------------------------- |:--------------------------------------------------------------------------------- |
+| `--odm-dir`                                 | `None`                             | Root OpenDroneMap project folder                                                  |
+| `--dataset-dir`                             | `None`                             | Root `RayLabel` exported dataset folder                                           |
+| `--preds-dir`                               | `None`                             | Predictions root folder or shared flat directory                                  |
+| `--output-dir`, `-o`                        | `results`                          | Destination directory for all evaluation artifacts                                |
+| `--config`, `-c`                            | `config.yaml` (if present)         | Optional YAML configuration file                                                  |
+| `--env-file`                                | `.env` (if present)                | Optional `.env` environment file                                                  |
+| `--pred-train`, `--pred-val`, `--pred-test` | `None`                             | Explicit prediction file/folder overrides per split                               |
+| `--gt-geojson`                              | `None`                             | External field GNSS Point/Polygon GeoJSON override                                |
+| `--gt-format`                               | `auto`                             | Force GT parser: `auto`, `coco`, `yolo`, `labelme`                                |
+| `--pred-format`                             | `auto`                             | Force prediction parser: `auto`, `coco`, `yolo`, `labelme`, `csv`                 |
+| `--raycast-mode`                            | `robust`                           | `robust` (multi-ray `RayLabel` foreground cutoff) or `center` (single center ray) |
+| `--match-mode`                              | `distance`                         | 3D assignment mode: `distance` (meters) or `iou` (3D footprint IoU)               |
+| `--match-threshold`                         | `2.5` (`distance`) / `0.3` (`iou`) | Primary 3D match threshold                                                        |
+| `--gt-cluster-eps`                          | `1.5`                              | DBSCAN radius (m) grouping unlinked 2D GT detections into 3D objects              |
+| `--min-samples`                             | `1,2,3`                            | Comma-separated `min_samples` candidates evaluated on `train+val`                 |
+| `--eps-grid`                                | `0.5..5.0` (0.5 step)              | Comma-separated DBSCAN `eps` values in meters                                     |
+| `--conf-grid`                               | `0.10..0.90` (0.05 step)           | Comma-separated confidence threshold grid                                         |
+| `--match-threshold-grid`                    | `1.0,1.5,2.0,2.5,3.0,4.0,5.0`      | Adaptable match thresholds for sensitivity heatmaps & curves                      |
+| `--std-conf`                                | `0.25`                             | Fixed confidence baseline benchmarked against `2D c*` and `3D (eps*, conf*)`      |
+| `--max-snippets`                            | `None` (all)                       | Cap number of generated `TP`/`FP`/`FN` dual-panel snippets                        |
+| `--snippet-margin`                          | `8.0`                              | Half-width UTM crop margin in meters per snippet                                  |
+| `--heatmap-pixel-size`                      | `0.5`                              | Pixel size (m) of exported GeoTIFF overlap heatmap                                |
+| `--model-name`                              | `model`                            | Label shown on charts and summary tables                                          |
 
 ### 2. Multi-Model & Multi-Seed Comparison (`raycluster compare`)
 
