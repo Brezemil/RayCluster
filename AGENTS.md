@@ -1,6 +1,6 @@
 # RayCluster — Agent & Contributor Guidelines
 
-`RayCluster` is a standalone, strictly typed geospatial **3D raycasting, DBSCAN spatial clustering, and 2D-vs-3D evaluation suite** serving as the downstream counterpart to `RayLabel` for **OpenDroneMap (ODM)** reconstructions. Keep changes minimal, deterministic, strictly typed, and faithful to the repository's adapter boundaries and companion invariants.
+`RayCluster` is a standalone, strictly typed geospatial **3D raycasting, DBSCAN spatial clustering, and 2D-vs-3D evaluation suite** serving as the downstream counterpart to `RayLabel` for **OpenDroneMap (ODM)** and **Agisoft Metashape** reconstructions. Keep changes minimal, deterministic, strictly typed, and faithful to the repository's adapter boundaries and companion invariants.
 
 ---
 
@@ -23,11 +23,12 @@
 
 All changes across either repository must preserve these **five shared parity invariants**:
 
-1. **ODM Dual-Frame & `Float32` Embree Centering (`_typed/odm.py`, `_typed/o3d.py`):**
+1. **ODM/Metashape Dual-Frame, `float64` `.obj` & `Float32` Embree Centering (`_typed/odm.py`, `_typed/metashape.py`, `_typed/o3d.py`):**
    - Select the OpenSfM sub-reconstruction with maximum shots, resolve `0/reconstruction.json` fallbacks cleanly, compute `fy` via `focal * w * (aspect_ratio or 1.0)` when `focal_y` is absent, match `UTM (?:zone )?(\d+)\s*([NS])` (plus `ETRS89`/`NAD83` northern-hemisphere guards), honor explicit `0 0 0` `coords.txt` offsets without stale `georef.json` fallbacks, and deduplicate cameras on full intrinsic tuples.
-   - Subtract `float64` mesh bounding-box midpoint `0.5 * (vmin + vmax)` **before** casting vertices and ray origins to `Float32` Open3D Embree BVH buffers; never feed raw UTM coordinates (`~500000`, `~5600000`) into `Float32` Embree rays. Unit-normalize ray directions and translate intersections to UTM in `float64` via `ProjectFrame(crs_wkt, epsg, offset_xyz)`.
+   - For Agisoft Metashape `.xml` exports, prefer `adjusted` over `initial` calibration, map `cx`/`cy` from image center, set `fx = f + b1`, swap tangential `p1`/`p2` into OpenCV convention, support `k4` and skew `b2`, skip disabled/unaligned cameras, select active/largest component, extract EPSG robustly from WKT1 ensemble strings, and support projected ECEF-to-CRS Jacobian poses, geographic-to-ortho fallback, `--crs`, local chunks, and `--mesh-offset`.
+   - Load `.obj` meshes directly in `float64` (`_load_obj_float64`) because Open3D's OBJ reader truncates raw UTM vertices to `float32`. Subtract `float64` mesh bounding-box midpoint `0.5 * (vmin + vmax)` **before** casting vertices and ray origins to `Float32` Open3D Embree BVH buffers; never feed raw UTM coordinates (`~500000`, `~5600000`) into `Float32` Embree rays. Unit-normalize ray directions and translate intersections to UTM in `float64` via `ProjectFrame(crs_wkt, epsg, offset_xyz)`.
 2. **4-Model Analytical Camera & Distortion Math (`camera.py`):**
-   - Maintain identical implementations of `PinholeIntrinsics`, `SimpleRadialIntrinsics`, `OpenCVIntrinsics` (Brown-Conrady `k1, k2, k3, p1, p2`), `FisheyeIntrinsics` (`k1, k2`), Rodrigues conversions (`rodrigues_to_rotmat`, `rotmat_to_rodrigues`), monotonic polynomial derivative fold-over bounds (`_monotonic_radial_limit`, `_monotonic_fisheye_theta_limit`), `enforce_fov_domain: bool = True`, and 25-iteration damped Newton-Raphson undistortion.
+   - Maintain identical implementations of `PinholeIntrinsics`, `SimpleRadialIntrinsics`, `OpenCVIntrinsics` (Brown-Conrady `k1, k2, k3, p1, p2` plus optional Metashape `k4, b2`), `FisheyeIntrinsics` (`k1, k2`), Rodrigues conversions (`rodrigues_to_rotmat`, `rotmat_to_rodrigues`), monotonic polynomial derivative fold-over bounds (`_monotonic_radial_limit`, `_monotonic_fisheye_theta_limit`), `enforce_fov_domain: bool = True`, and 25-iteration damped Newton-Raphson undistortion.
 3. **Interior-Anchored One-Sided Foreground Depth Filter:**
    - Sample an inset `5x5` interior core + centroid + `10 px` densified perimeter ring (`raycast_polygon_to_utm` in `RayLabel`; `_raycast_robust` in `RayCluster`). When at least 3 interior rays hit, apply the one-sided cutoff `t_fg = P25(t_int)`, `sigma_t = max(0.25, 1.4826 * mad(t_int <= P60), 0.02 * t_fg)`, `t_cutoff = P60(t_int) + 2.5 * sigma_t` to reject canopy-gap background terrain spillover while retaining elevated foreground centroids via coordinate-wise median. Never project sky/horizon misses onto a synthetic flat plane.
 4. **Slice Export & 1:1 Padded-Tile Provenance:**
@@ -56,8 +57,9 @@ raycluster/
 ├── pipeline.py            # Orchestrator: Step 1 (train+val grid) -> Step 2 (test) -> Step 3 visuals/compare
 ├── cli.py                 # Typer + Rich CLI (`evaluate`, `compare`)
 └── _typed/                # STRICT ISOLATION ZONE for untyped third-party libraries
-    ├── o3d.py             # Open3D Embree RaycastingScene (midpoint-centered Float32 mesh)
-    ├── odm.py             # ODM path resolver, OpenSfM parser, cached pyproj ProjectFrame transformers
+    ├── o3d.py             # Open3D Embree RaycastingScene (float64 .obj loader + midpoint-centered Float32 mesh)
+    ├── odm.py             # ODM/Metashape path resolver, OpenSfM parser, dispatch, cached pyproj ProjectFrame
+    ├── metashape.py       # Agisoft Metashape XML camera/calibration parser & synthetic XML writer
     ├── raster.py          # GDAL GeoTIFF backdrop, boundless crops, polygonize, heatmap rasterizer
     ├── shapes.py          # Shapely polygon repair, area, IoU, union, Labelme AI-mask decoder
     ├── cluster_ops.py     # scikit-learn DBSCAN & (m - 1)-NN Kneedle elbow finder

@@ -73,7 +73,12 @@ def _print_summary(art: EvaluationArtifacts) -> None:
 @app.command()
 def evaluate(
     odm_dir: Annotated[
-        Path | None, typer.Option("--odm-dir", help="Root OpenDroneMap project folder.")
+        Path | None,
+        typer.Option(
+            "--project-dir",
+            "--odm-dir",
+            help="Root OpenDroneMap or Agisoft Metashape project folder.",
+        ),
     ] = None,
     dataset_dir: Annotated[
         Path | None, typer.Option("--dataset-dir", help="Root RayLabel export directory.")
@@ -100,17 +105,35 @@ def evaluate(
         Path | None, typer.Option("--env-file", help="Optional .env file path.")
     ] = None,
     mesh_path: Annotated[
-        Path | None, typer.Option("--mesh-path", help="Override ODM textured/model .obj/.ply path.")
+        Path | None,
+        typer.Option("--mesh-path", help="Override surface mesh .obj/.ply path."),
     ] = None,
     reconstruction_path: Annotated[
         Path | None,
-        typer.Option("--reconstruction-path", help="Override OpenSfM reconstruction.json path."),
+        typer.Option(
+            "--reconstruction-path",
+            help="Override OpenSfM reconstruction.json or Agisoft Metashape .xml path.",
+        ),
     ] = None,
     ortho_path: Annotated[
         Path | None, typer.Option("--ortho-path", help="Override odm_orthophoto.tif path.")
     ] = None,
     images_dir: Annotated[
-        Path | None, typer.Option("--images-dir", help="Override raw ODM images directory.")
+        Path | None, typer.Option("--images-dir", help="Override raw images directory.")
+    ] = None,
+    crs: Annotated[
+        str | None,
+        typer.Option(
+            "--crs",
+            help="Optional explicit projected CRS override (e.g., EPSG:32633) for Metashape XML exports.",
+        ),
+    ] = None,
+    mesh_offset: Annotated[
+        str | None,
+        typer.Option(
+            "--mesh-offset",
+            help="Optional mesh shift offset 'ox,oy,oz' in meters (e.g., Metashape Shift X/Y/Z).",
+        ),
     ] = None,
     pred_train: Annotated[
         Path | None,
@@ -217,6 +240,8 @@ def evaluate(
         "reconstruction_path": reconstruction_path,
         "ortho_path": ortho_path,
         "images_dir": images_dir,
+        "crs": crs,
+        "mesh_offset_xyz": mesh_offset,
         "pred_train": pred_train,
         "pred_val": pred_val,
         "pred_test": pred_test,

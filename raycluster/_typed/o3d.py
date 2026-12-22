@@ -19,6 +19,54 @@ from raycluster.types import (
 )
 
 
+def _load_obj_float64(path: Path) -> tuple[Points3D, Int64Array]:
+    """Load Wavefront ``.obj`` vertices in ``float64`` and fan-triangulate faces.
+
+    Open3D's OBJ reader truncates coordinates to ``float32`` before returning,
+    which introduces ~0.1-0.5 m quantization error on raw UTM coordinates.
+    """
+    verts: list[list[float]] = []
+    tris: list[list[int]] = []
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        for raw_line in fh:
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("v "):
+                parts = line.split()
+                if len(parts) >= 4:
+                    verts.append([float(parts[1]), float(parts[2]), float(parts[3])])
+            elif line.startswith("f "):
+                parts = line.split()[1:]
+                if len(parts) < 3:
+                    continue
+                n_v = len(verts)
+                face_idx: list[int] = []
+                for tok in parts:
+                    head = tok.split("/", 1)[0]
+                    if not head:
+                        continue
+                    idx = int(head)
+                    face_idx.append(idx - 1 if idx > 0 else n_v + idx)
+                if len(face_idx) < 3:
+                    continue
+                v0 = face_idx[0]
+                for k in range(1, len(face_idx) - 1):
+                    tris.append([v0, face_idx[k], face_idx[k + 1]])
+
+    v_arr: Points3D = (
+        np.ascontiguousarray(np.asarray(verts, dtype=np.float64))
+        if verts
+        else np.zeros((0, 3), dtype=np.float64)
+    )
+    t_arr: Int64Array = (
+        np.ascontiguousarray(np.asarray(tris, dtype=np.int64))
+        if tris
+        else np.zeros((0, 3), dtype=np.int64)
+    )
+    return v_arr, t_arr
+
+
 class MeshScene:
     """Raycasting scene wrapping an Open3D triangle mesh with float64 midpoint centering."""
 
@@ -27,11 +75,14 @@ class MeshScene:
             p = Path(mesh_or_path)
             if not p.exists():
                 raise FileNotFoundError(f"Mesh file not found: {p}")
-            tmesh_raw: Any = o3d.t.io.read_triangle_mesh(p)  # type: ignore[arg-type]
-            v_arr = tmesh_raw.vertex.positions.numpy()
-            t_arr = tmesh_raw.triangle.indices.numpy()
-            self._vertices: Points3D = np.ascontiguousarray(v_arr.astype(np.float64))
-            self._triangles: Int64Array = np.ascontiguousarray(t_arr.astype(np.int64))
+            if p.suffix.lower() == ".obj":
+                self._vertices, self._triangles = _load_obj_float64(p)
+            else:
+                tmesh_raw: Any = o3d.t.io.read_triangle_mesh(p)  # type: ignore[arg-type]
+                v_arr = tmesh_raw.vertex.positions.numpy()
+                t_arr = tmesh_raw.triangle.indices.numpy()
+                self._vertices = np.ascontiguousarray(v_arr.astype(np.float64))
+                self._triangles = np.ascontiguousarray(t_arr.astype(np.int64))
         else:
             verts, tris = mesh_or_path
             self._vertices = as_points3d(verts)

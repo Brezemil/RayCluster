@@ -251,24 +251,48 @@ def _compute_heatmap_bounds(
 
 def run_evaluation_pipeline(config: RayClusterConfig) -> EvaluationArtifacts:
     """Execute the full Step 1 (train+val grid search) -> Step 2 (test eval) -> Step 3 plots/GIS."""
-    if config.odm_dir is None:
-        raise ValueError("odm_dir must be specified (via --odm-dir, config.yaml, or .env)")
     if config.dataset_dir is None:
         raise ValueError("dataset_dir must be specified (via --dataset-dir, config.yaml, or .env)")
 
     out_dir = Path(config.output_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. Load ODM reconstruction + mesh + orthophoto paths
-    odm_paths = resolve_odm_paths(
-        config.odm_dir,
-        images_dir=config.images_dir,
-        mesh_path=config.mesh_path,
-        reconstruction_path=config.reconstruction_path,
-        ortho_path=config.ortho_path,
+    # 1. Load ODM / Metashape reconstruction + mesh + orthophoto paths
+    if config.odm_dir is not None:
+        odm_paths = resolve_odm_paths(
+            config.odm_dir,
+            images_dir=config.images_dir,
+            mesh_path=config.mesh_path,
+            reconstruction_path=config.reconstruction_path,
+            ortho_path=config.ortho_path,
+        )
+        res_mesh_path = odm_paths.mesh_path
+        res_rec_path = odm_paths.reconstruction_path
+        res_ortho_path = odm_paths.ortho_path
+        res_images_dir: Path | None = odm_paths.images_dir
+    elif config.mesh_path is not None and config.reconstruction_path is not None:
+        res_mesh_path = Path(config.mesh_path).resolve()
+        res_rec_path = Path(config.reconstruction_path).resolve()
+        res_ortho_path = (
+            Path(config.ortho_path).resolve() if config.ortho_path is not None else None
+        )
+        res_images_dir = (
+            Path(config.images_dir).resolve() if config.images_dir is not None else None
+        )
+    else:
+        raise ValueError(
+            "Specify --project-dir/--odm-dir (or both --mesh-path and --reconstruction-path)"
+        )
+
+    recon = load_reconstruction(
+        res_rec_path,
+        ortho_path=res_ortho_path,
+        images_dir=res_images_dir,
+        crs=config.crs,
+        mesh_offset_xyz=config.mesh_offset_xyz,
     )
-    recon = load_reconstruction(odm_paths.reconstruction_path, ortho_path=odm_paths.ortho_path)
-    scene = MeshScene(odm_paths.mesh_path)
+    scene = MeshScene(res_mesh_path)
+    reconstruction_backend = "metashape" if res_rec_path.suffix.lower() == ".xml" else "opensfm"
 
     # 2. Load RayLabel dataset + external GT GeoJSON (if given)
     dataset = load_raylabel_dataset(config.dataset_dir, gt_format=config.gt_format)
@@ -493,7 +517,7 @@ def run_evaluation_pipeline(config: RayClusterConfig) -> EvaluationArtifacts:
     plots_dir.mkdir(parents=True, exist_ok=True)
     maps_dir.mkdir(parents=True, exist_ok=True)
 
-    heat_bounds = _compute_heatmap_bounds(filtered_rcs, eval_gt_3d, odm_paths.ortho_path)
+    heat_bounds = _compute_heatmap_bounds(filtered_rcs, eval_gt_3d, res_ortho_path)
     heatmap_tif = exports_dir / "detection_density_heatmap.tif"
     heat_arr, actual_heat_bounds = rasterize_heatmap_and_write_geotiff(
         [r.footprint_utm for r in filtered_rcs],
@@ -506,7 +530,7 @@ def run_evaluation_pipeline(config: RayClusterConfig) -> EvaluationArtifacts:
         heat_arr,
         actual_heat_bounds,
         eval_gt_3d,
-        odm_paths.ortho_path,
+        res_ortho_path,
         maps_dir / f"06_{eval_split}_heatmap_overlay.png",
     )
 
@@ -543,7 +567,7 @@ def run_evaluation_pipeline(config: RayClusterConfig) -> EvaluationArtifacts:
     plot_full_cluster_map(
         test_opt,
         eval_gt_3d,
-        odm_paths.ortho_path,
+        res_ortho_path,
         maps_dir / f"05_{eval_split}_cluster_map.png",
     )
 
@@ -573,7 +597,7 @@ def run_evaluation_pipeline(config: RayClusterConfig) -> EvaluationArtifacts:
                 eps_m=test_opt.eps_m,
                 match_threshold=test_opt.match_threshold,
                 match_mode=test_opt.match_mode,
-                ortho_path=odm_paths.ortho_path,
+                ortho_path=res_ortho_path,
                 split_data=eval_split_data,
                 all_pred_dets=eval_pred_2d,
                 margin_m=config.snippet_margin_m,
@@ -588,7 +612,8 @@ def run_evaluation_pipeline(config: RayClusterConfig) -> EvaluationArtifacts:
         "raycluster_version": __version__,
         "timestamp_utc": datetime.now(UTC).isoformat(),
         "model_name": config.model_name,
-        "odm_dir": str(config.odm_dir),
+        "odm_dir": (str(config.odm_dir) if config.odm_dir is not None else None),
+        "reconstruction_backend": reconstruction_backend,
         "dataset_dir": str(config.dataset_dir),
         "eval_split": eval_split,
         "cal_splits": active_cal_splits,
