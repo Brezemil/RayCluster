@@ -37,10 +37,11 @@ def _monotonic_radial_limit(
     k1: float,
     k2: float = 0.0,
     k3: float = 0.0,
+    k4: float = 0.0,
     max_r: float = 10.0,
 ) -> float:
     """Smallest positive radius before radial distortion folds over non-monotonically."""
-    coeffs = [7.0 * k3, 5.0 * k2, 3.0 * k1, 1.0]
+    coeffs = [9.0 * k4, 7.0 * k3, 5.0 * k2, 3.0 * k1, 1.0]
     if all(abs(c) < 1e-15 for c in coeffs[:-1]):
         return max_r
     roots = np.asarray(np.roots(coeffs), dtype=np.complex128)
@@ -68,7 +69,7 @@ def _effective_max_radius(intr: Intrinsics, max_radius: float) -> float:
     if isinstance(intr, SimpleRadialIntrinsics):
         return min(max_radius, _monotonic_radial_limit(intr.k1))
     if isinstance(intr, OpenCVIntrinsics):
-        return min(max_radius, _monotonic_radial_limit(intr.k1, intr.k2, intr.k3))
+        return min(max_radius, _monotonic_radial_limit(intr.k1, intr.k2, intr.k3, intr.k4))
     if isinstance(intr, FisheyeIntrinsics):
         return min(max_radius, float(np.tan(_monotonic_fisheye_theta_limit(intr.k1, intr.k2))))
     return max_radius
@@ -345,6 +346,8 @@ class OpenCVIntrinsics:
     width: int
     height: int
     k3: float = 0.0
+    k4: float = 0.0
+    b2: float = 0.0
 
     def _residual(
         self,
@@ -356,7 +359,8 @@ class OpenCVIntrinsics:
         r2 = xn * xn + yn * yn
         r4 = r2 * r2
         r6 = r4 * r2
-        radial = 1.0 + self.k1 * r2 + self.k2 * r4 + self.k3 * r6
+        r8 = r4 * r4
+        radial = 1.0 + self.k1 * r2 + self.k2 * r4 + self.k3 * r6 + self.k4 * r8
         dx = 2.0 * self.p1 * xn * yn + self.p2 * (r2 + 2.0 * xn * xn)
         dy = self.p1 * (r2 + 2.0 * yn * yn) + 2.0 * self.p2 * xn * yn
         return xn * radial + dx - xd, yn * radial + dy - yd
@@ -365,14 +369,14 @@ class OpenCVIntrinsics:
         pts = as_points2d(uv)
         if len(pts) == 0:
             return np.zeros((0, 2), dtype=np.float64)
-        xd = (pts[:, 0] - self.cx) / self.fx
         yd = (pts[:, 1] - self.cy) / self.fy
+        xd = (pts[:, 0] - self.cx - self.b2 * yd) / self.fx
         finite_in = np.isfinite(xd) & np.isfinite(yd)
         xd_safe = np.where(finite_in, xd, 0.0)
         yd_safe = np.where(finite_in, yd, 0.0)
         xn = xd_safe.copy()
         yn = yd_safe.copy()
-        r_limit = _monotonic_radial_limit(self.k1, self.k2, self.k3)
+        r_limit = _monotonic_radial_limit(self.k1, self.k2, self.k3, self.k4)
         max_step = 0.5
         tol = 1e-11
 
@@ -380,8 +384,9 @@ class OpenCVIntrinsics:
             r2 = xn * xn + yn * yn
             r4 = r2 * r2
             r6 = r4 * r2
-            radial = 1.0 + self.k1 * r2 + self.k2 * r4 + self.k3 * r6
-            drad_dr2 = self.k1 + 2.0 * self.k2 * r2 + 3.0 * self.k3 * r4
+            r8 = r4 * r4
+            radial = 1.0 + self.k1 * r2 + self.k2 * r4 + self.k3 * r6 + self.k4 * r8
+            drad_dr2 = self.k1 + 2.0 * self.k2 * r2 + 3.0 * self.k3 * r4 + 4.0 * self.k4 * r6
             dx = 2.0 * self.p1 * xn * yn + self.p2 * (r2 + 2.0 * xn * xn)
             dy = self.p1 * (r2 + 2.0 * yn * yn) + 2.0 * self.p2 * xn * yn
 
@@ -450,12 +455,16 @@ class OpenCVIntrinsics:
         r2 = xn * xn + yn * yn
         r4 = r2 * r2
         r6 = r4 * r2
-        radial = 1.0 + self.k1 * r2 + self.k2 * r4 + self.k3 * r6
+        r8 = r4 * r4
+        radial = 1.0 + self.k1 * r2 + self.k2 * r4 + self.k3 * r6 + self.k4 * r8
         dx = 2.0 * self.p1 * xn * yn + self.p2 * (r2 + 2.0 * xn * xn)
         dy = self.p1 * (r2 + 2.0 * yn * yn) + 2.0 * self.p2 * xn * yn
         return as_points2d(
             np.column_stack(
-                [self.fx * (xn * radial + dx) + self.cx, self.fy * (yn * radial + dy) + self.cy]
+                [
+                    self.fx * (xn * radial + dx) + self.b2 * (yn * radial + dy) + self.cx,
+                    self.fy * (yn * radial + dy) + self.cy,
+                ]
             )
         )
 

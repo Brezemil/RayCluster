@@ -1,10 +1,19 @@
 # Copy to config.yaml to customize default survey paths and DBSCAN sweep settings.
 # config.yaml is gitignored so local filesystem paths remain private.
 
+project_dir: null          # ODM or Agisoft Metashape folder (alias: odm_dir)
 odm_dir: null
 dataset_dir: null
 preds_dir: null
 output_dir: "results"
+
+# Optional photogrammetry overrides (useful for Metashape XML/OBJ exports)
+mesh_path: null
+reconstruction_path: null
+ortho_path: null
+images_dir: null
+crs: null                   # e.g., "EPSG:32633"
+mesh_offset_xyz: [0.0, 0.0, 0.0]
 
 # Optional split-specific overrides (resolved relative to preds_dir if omitted)
 pred_train: null

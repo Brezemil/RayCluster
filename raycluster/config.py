@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -44,6 +45,22 @@ def _as_int_tuple(val: Any, default: tuple[int, ...]) -> tuple[int, ...]:
     return default
 
 
+def _as_xyz_offset(val: Any) -> tuple[float, float, float]:
+    if val is None or val == "":
+        return (0.0, 0.0, 0.0)
+    if isinstance(val, str):
+        parts = [p.strip() for p in val.split(",") if p.strip()]
+        if len(parts) != 3:
+            raise ValueError(f"mesh_offset_xyz must contain 3 values (ox,oy,oz), got '{val}'")
+        return (float(parts[0]), float(parts[1]), float(parts[2]))
+    if isinstance(val, (list, tuple)):
+        items = list(cast(list[Any] | tuple[Any, ...], val))
+        if len(items) != 3:
+            raise ValueError(f"mesh_offset_xyz must contain 3 values (ox,oy,oz), got {items!r}")
+        return (float(items[0]), float(items[1]), float(items[2]))
+    raise ValueError(f"Invalid mesh_offset_xyz value: {val!r}")
+
+
 @dataclass(frozen=True, slots=True)
 class RayClusterConfig:
     """Complete evaluation configuration across ODM input, dataset, predictions, and DBSCAN."""
@@ -53,11 +70,13 @@ class RayClusterConfig:
     preds_dir: Path | None = None
     output_dir: Path = Path("results")
 
-    # Optional explicit ODM overrides
+    # Optional explicit ODM / Metashape overrides
     mesh_path: Path | None = None
     reconstruction_path: Path | None = None
     ortho_path: Path | None = None
     images_dir: Path | None = None
+    crs: str | None = None
+    mesh_offset_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
     # Optional split-specific prediction overrides
     pred_train: Path | None = None
@@ -93,6 +112,12 @@ class RayClusterConfig:
     model_name: str = "model"
 
     def __post_init__(self) -> None:
+        if len(self.mesh_offset_xyz) != 3 or not all(
+            math.isfinite(v) for v in self.mesh_offset_xyz
+        ):
+            raise ValueError(
+                f"mesh_offset_xyz must be 3 finite floats (ox, oy, oz), got {self.mesh_offset_xyz}"
+            )
         if self.gt_cluster_eps_m <= 0.0:
             raise ValueError(f"gt_cluster_eps_m must be > 0, got {self.gt_cluster_eps_m}")
         if self.snippet_margin_m <= 0.0:
@@ -141,6 +166,7 @@ def load_config(
     raw: dict[str, Any] = {}
     env_map = {
         "RAYCLUSTER_ODM_DIR": "odm_dir",
+        "RAYCLUSTER_PROJECT_DIR": "odm_dir",
         "RAYCLUSTER_DATASET_DIR": "dataset_dir",
         "RAYCLUSTER_PREDS_DIR": "preds_dir",
         "RAYCLUSTER_OUTPUT_DIR": "output_dir",
@@ -173,7 +199,7 @@ def load_config(
         else defaults.match_threshold_grid
     )
     return RayClusterConfig(
-        odm_dir=_as_opt_path(raw.get("odm_dir")),
+        odm_dir=_as_opt_path(raw.get("odm_dir") or raw.get("project_dir")),
         dataset_dir=_as_opt_path(raw.get("dataset_dir")),
         preds_dir=_as_opt_path(raw.get("preds_dir")),
         output_dir=_as_opt_path(raw.get("output_dir")) or defaults.output_dir,
@@ -181,6 +207,8 @@ def load_config(
         reconstruction_path=_as_opt_path(raw.get("reconstruction_path")),
         ortho_path=_as_opt_path(raw.get("ortho_path")),
         images_dir=_as_opt_path(raw.get("images_dir")),
+        crs=(str(raw["crs"]).strip() if raw.get("crs") not in (None, "") else None),
+        mesh_offset_xyz=_as_xyz_offset(raw.get("mesh_offset_xyz")),
         pred_train=_as_opt_path(raw.get("pred_train")),
         pred_val=_as_opt_path(raw.get("pred_val")),
         pred_test=_as_opt_path(raw.get("pred_test")),
